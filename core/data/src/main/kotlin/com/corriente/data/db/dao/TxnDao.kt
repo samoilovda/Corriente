@@ -4,27 +4,42 @@ import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import com.corriente.data.db.entity.TxnEntity
 import kotlinx.coroutines.flow.Flow
 
 
 @Dao
-interface TxnDao {
+abstract class TxnDao {
     @Insert
-    suspend fun insert(txn: TxnEntity)
+    abstract suspend fun insert(txn: TxnEntity)
 
     @Insert
-    suspend fun insertAll(txns: List<TxnEntity>)
+    abstract suspend fun insertAll(txns: List<TxnEntity>)
 
     @Update
-    suspend fun update(txn: TxnEntity)
+    abstract suspend fun update(txn: TxnEntity)
+
+    /** Проверка снимка, проверка связанных данных и UPDATE выполняются в одной транзакции Room. */
+    @Transaction
+    open suspend fun updateIfUnchanged(
+        expected: TxnEntity,
+        replacement: TxnEntity,
+        validate: suspend () -> Unit,
+    ): Boolean {
+        require(expected.id == replacement.id)
+        if (getById(expected.id) != expected) return false
+        validate()
+        update(replacement)
+        return true
+    }
 
     @Delete
-    suspend fun delete(txn: TxnEntity)
+    abstract suspend fun delete(txn: TxnEntity)
 
     @Query("SELECT * FROM txn WHERE account_id = :accountId OR to_account_id = :accountId ORDER BY date DESC, created_at DESC")
-    fun observeForAccount(accountId: String): Flow<List<TxnEntity>>
+    abstract fun observeForAccount(accountId: String): Flow<List<TxnEntity>>
 
     /** A2.11: операции счёта (источник или приёмник) за диапазон [from]..[to] включительно — «Динамика по счёту». */
     @Query(
@@ -34,7 +49,7 @@ interface TxnDao {
         ORDER BY date DESC, created_at DESC
         """,
     )
-    fun observeForAccountInRange(accountId: String, from: String, to: String): Flow<List<TxnEntity>>
+    abstract fun observeForAccountInRange(accountId: String, from: String, to: String): Flow<List<TxnEntity>>
 
     /**
      * A2.11: сумма движений счёта [accountId] за все дни строго до [before] (в валюте счёта) — начальный остаток
@@ -51,24 +66,24 @@ interface TxnDao {
         )
         """,
     )
-    fun observeAccountDeltaBefore(accountId: String, before: String): Flow<Long>
+    abstract fun observeAccountDeltaBefore(accountId: String, before: String): Flow<Long>
 
     /** A2.11: только межвалютные переводы — вход отчёта «мои курсы обмена» (`fxDeals` другого и не смотрит). */
     @Query("SELECT * FROM txn WHERE kind = 'TRANSFER' AND currency_code != to_currency_code ORDER BY date DESC, created_at DESC")
-    fun observeCrossCurrencyTransfers(): Flow<List<TxnEntity>>
+    abstract fun observeCrossCurrencyTransfers(): Flow<List<TxnEntity>>
 
     /** Корректировки баланса — поиск по слову «корректировка» (у них нет ни заметки, ни категории). */
     @Query("SELECT * FROM txn WHERE kind = 'ADJUSTMENT' ORDER BY date DESC, created_at DESC")
-    fun observeAdjustments(): Flow<List<TxnEntity>>
+    abstract fun observeAdjustments(): Flow<List<TxnEntity>>
 
     @Query("SELECT * FROM txn ORDER BY date DESC, created_at DESC")
-    fun observeAll(): Flow<List<TxnEntity>>
+    abstract fun observeAll(): Flow<List<TxnEntity>>
 
     /** Операции за период (F2.1) — список/отчёт подписываются на диапазон, а не на всю таблицу. */
     @Query(
         "SELECT * FROM txn WHERE date >= :from AND date <= :to ORDER BY date DESC, created_at DESC",
     )
-    fun observeRange(from: String, to: String): Flow<List<TxnEntity>>
+    abstract fun observeRange(from: String, to: String): Flow<List<TxnEntity>>
 
     /**
      * Сумма движений по каждому счёту в его валюте (F2.1). Расход/перевод-источник — со знаком
@@ -93,22 +108,22 @@ interface TxnDao {
         GROUP BY account_id, currency_code
         """,
     )
-    fun observeAccountDeltas(): Flow<List<AccountDeltaRow>>
+    abstract fun observeAccountDeltas(): Flow<List<AccountDeltaRow>>
 
     @Query("SELECT * FROM txn WHERE id = :id")
-    suspend fun getById(id: String): TxnEntity?
+    abstract suspend fun getById(id: String): TxnEntity?
 
     /** Есть ли в БД хоть одна операция — чтобы отличать «окно пусто» от «операций нет вовсе» (F2.1/F2.5). */
     @Query("SELECT EXISTS(SELECT 1 FROM txn)")
-    fun observeAnyExist(): Flow<Boolean>
+    abstract fun observeAnyExist(): Flow<Boolean>
 
     /** A1.1: есть ли операции строго раньше [before] — чтобы «Показать ещё» появлялась, только когда есть что показать. */
     @Query("SELECT EXISTS(SELECT 1 FROM txn WHERE date < :before)")
-    fun observeAnyBefore(before: String): Flow<Boolean>
+    abstract fun observeAnyBefore(before: String): Flow<Boolean>
 
     /** Счета самых недавно внесённых операций (по времени записи, не по дате) — какой счёт открыть при запуске. */
     @Query("SELECT account_id FROM txn ORDER BY created_at DESC LIMIT :limit")
-    suspend fun recentAccountIds(limit: Int): List<String>
+    abstract suspend fun recentAccountIds(limit: Int): List<String>
 
     /** Счета по убыванию числа операций с даты [since] (ISO) — «самый частый счёт»; при равенстве — тот, где операция новее. */
     @Query(
@@ -117,14 +132,14 @@ interface TxnDao {
         GROUP BY account_id ORDER BY COUNT(*) DESC, MAX(created_at) DESC LIMIT :limit
         """,
     )
-    suspend fun frequentAccountIds(since: String, limit: Int): List<String>
+    abstract suspend fun frequentAccountIds(since: String, limit: Int): List<String>
 
     /** Общее число операций (R1.5) — плашка напоминания о бэкапе не грузит весь список ради счётчика. */
     @Query("SELECT COUNT(*) FROM txn")
-    fun observeCount(): Flow<Int>
+    abstract fun observeCount(): Flow<Int>
 
     @Query("DELETE FROM txn")
-    suspend fun deleteAll()
+    abstract suspend fun deleteAll()
 
     /**
      * R2.1: полнотекстовый поиск по заметке (через `txn_fts` MATCH) плюс операции счетов [accountIds] и категорий
@@ -143,5 +158,5 @@ interface TxnDao {
         ORDER BY date DESC, created_at DESC
         """,
     )
-    fun search(ftsQuery: String, accountIds: List<String>, categoryIds: List<String>): Flow<List<TxnEntity>>
+    abstract fun search(ftsQuery: String, accountIds: List<String>, categoryIds: List<String>): Flow<List<TxnEntity>>
 }

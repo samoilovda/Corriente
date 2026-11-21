@@ -148,6 +148,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.corriente.app.R
+import com.corriente.app.ui.common.CategoryEdit
 import com.corriente.app.ui.common.CategoryGlyph
 import com.corriente.app.corrienteContainer
 import com.corriente.app.ui.common.rememberMessageSnackbarState
@@ -168,6 +169,7 @@ fun TxnEntryScreen(
     initialCategoryId: String? = null,
     initialAccountId: String? = null,
     repeatTxnId: String? = null,
+    onCategoryEdited: (CategoryEdit) -> Unit = {},
     viewModel: TxnEntryViewModel = viewModel(
         factory = with(corrienteContainer()) {
             TxnEntryViewModel.factory(
@@ -192,7 +194,12 @@ fun TxnEntryScreen(
     val context = LocalContext.current
     val leftHanded by remember(context) { UiPrefs.leftHanded(context) }.collectAsState()
 
-    LaunchedEffect(finished) { if (finished) onDone() }
+    LaunchedEffect(finished) {
+        if (finished) {
+            viewModel.takeCategoryEdit()?.let(onCategoryEdited)
+            onDone()
+        }
+    }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->

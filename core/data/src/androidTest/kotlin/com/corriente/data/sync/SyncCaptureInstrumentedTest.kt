@@ -7,6 +7,8 @@ import com.corriente.data.db.seedCallback
 import com.corriente.data.db.entity.AccountKind
 import com.corriente.data.db.entity.AppSettingEntity
 import com.corriente.data.db.entity.CategoryKind
+import com.corriente.data.db.entity.TxnKind
+import com.corriente.data.model.Txn
 import com.corriente.data.repository.AccountRepository
 import com.corriente.data.repository.CategoryRepository
 import com.corriente.data.repository.TxnRepository
@@ -16,6 +18,7 @@ import com.corriente.money.Money
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -63,6 +66,43 @@ class SyncCaptureInstrumentedTest {
 
         // создание + удаление одной операции — одна запись (содержимое берётся при выгрузке)
         assertEquals(setOf("account" to account.id, "txn" to txn.id), outbox())
+    }
+
+    @Test
+    fun undoCategoryEditUpdatesTheSameRowAndIsCaptured() = runBlocking {
+        db.syncDao().setState(SyncStateEntity(enabled = true))
+        val account = AccountRepository(db.accountDao()).create("Нал", rub, AccountKind.CASH, Money(Minor(0), rub), 0, null)
+        val category = CategoryRepository(db.categoryDao()).create("Еда", CategoryKind.EXPENSE, color = 0)
+        val txns = TxnRepository(db.txnDao(), db.accountDao(), db.categoryDao())
+        val original = txns.addExpense(account.id, Money(Minor(100), rub), category.id, LocalDate.of(2026, 10, 1))
+        val edit = txns.updateEntryWithUndo(
+            original.id, account.id, Money(Minor(200), rub), null, original.date, "новая заметка",
+            TxnKind.EXPENSE,
+        )
+        clearOutbox()
+        assertTrue(txns.undoEntryEdit(edit))
+        assertEquals(setOf("txn" to original.id), outbox())
+        val restored = txns.getById(original.id) as Txn.Expense
+        assertEquals(original, restored.copy(updatedAt = original.updatedAt))
+        assertFalse(txns.undoEntryEdit(edit))
+    }
+
+    @Test
+    fun undoKeepsTheEditIfTheOriginalAccountNowHasAnotherCurrency() = runBlocking {
+        val accounts = AccountRepository(db.accountDao())
+        val source = accounts.create("Нал", rub, AccountKind.CASH, Money(Minor(0), rub), 0)
+        val target = accounts.create("Карта", rub, AccountKind.CARD, Money(Minor(0), rub), 0)
+        val txns = TxnRepository(db.txnDao(), db.accountDao())
+        val amount = Money(Minor(100), rub)
+        val original = txns.addExpense(source.id, amount, null, LocalDate.of(2026, 10, 1))
+        val edit = txns.updateEntryWithUndo(original.id, target.id, amount, null, original.date, null, TxnKind.EXPENSE)
+        val saved = txns.getById(original.id)
+
+        val usd = CurrencyCode("USD")
+        accounts.setCurrencyAndOpeningBalanceBeforeFirstUse(source.id, usd, Money(Minor(0), usd))
+        val result = runCatching { txns.undoEntryEdit(edit) }
+        assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(saved, txns.getById(original.id))
     }
 
     @Test

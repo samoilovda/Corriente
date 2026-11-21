@@ -51,6 +51,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.material3.SnackbarHost
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import com.corriente.app.ui.common.CategoryEditUndoEffect
+import com.corriente.app.ui.common.categoryEditUndoViewModel
 import com.corriente.app.ui.common.rememberMessageSnackbarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -90,6 +93,7 @@ fun ReportScreen(
     val state by viewModel.uiState.collectAsState()
     val message by viewModel.messages.collectAsState()
     val snackbarState = rememberMessageSnackbarState(message, viewModel::consumeMessage)
+    CategoryEditUndoEffect(snackbarState, categoryEditUndoViewModel(checkNotNull(LocalViewModelStoreOwner.current)))
     var rangePickerOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
 

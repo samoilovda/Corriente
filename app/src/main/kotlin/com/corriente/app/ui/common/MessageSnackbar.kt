@@ -14,6 +14,12 @@ import androidx.compose.ui.res.stringResource
 @Composable
 fun rememberMessageSnackbarState(message: UiMessage?, onConsumed: () -> Unit): SnackbarHostState {
     val host = remember { SnackbarHostState() }
+    MessageSnackbarEffect(host, message, onConsumed)
+    return host
+}
+
+@Composable
+internal fun MessageSnackbarEffect(host: SnackbarHostState, message: UiMessage?, onConsumed: () -> Unit) {
     val text = if (message != null) stringResource(message.resId, *message.args.toTypedArray()) else null
     LaunchedEffect(message) {
         if (text != null) {
@@ -21,5 +27,4 @@ fun rememberMessageSnackbarState(message: UiMessage?, onConsumed: () -> Unit): S
             onConsumed()
         }
     }
-    return host
 }

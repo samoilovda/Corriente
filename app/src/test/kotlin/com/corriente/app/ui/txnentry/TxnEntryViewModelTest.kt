@@ -1,6 +1,9 @@
 package com.corriente.app.ui.txnentry
 
+import com.corriente.app.R
 import com.corriente.app.ui.accounts.FakeAccountDao
+import com.corriente.app.ui.common.CategoryEditUndoViewModel
+import com.corriente.app.ui.common.JustSaved
 import com.corriente.app.ui.categories.FakeCategoryDao
 import com.corriente.app.ui.currencies.FakeCurrencyDao
 import com.corriente.data.db.entity.AccountEntity
@@ -489,6 +492,9 @@ class TxnEntryViewModelTest {
         assertEquals("cat-food", row.categoryId)
         assertEquals(4200L, row.amountMinor)
         assertTrue(model.finished.value)
+        assertEquals(row.id, JustSaved.pending.value?.txnId)
+        JustSaved.pending.value = null
+        assertNull(model.takeCategoryEdit())
     }
 
     @Test
@@ -519,19 +525,106 @@ class TxnEntryViewModelTest {
         backgroundScope.observe(model)
         advanceUntilIdle()
 
+        val original = fakes.txnDao.rows.value.single()
         // Та же категория — ничего не пишем и форму не закрываем.
         assertFalse(model.selectCategoryAndSave("cat-food"))
         advanceUntilIdle()
         assertFalse(model.finished.value)
+        assertEquals(original, fakes.txnDao.rows.value.single())
+        assertNull(model.takeCategoryEdit())
 
+        repeat(5) { model.pressBackspace() }
+        model.pressDigit('3')
+        model.setNote("дорога")
+        model.selectDate(today.minusDays(1))
+        advanceUntilIdle()
         assertTrue(model.selectCategoryAndSave("cat-taxi"))
         advanceUntilIdle()
 
         val row = fakes.txnDao.rows.value.single()
         assertEquals("cat-taxi", row.categoryId)
-        assertEquals(12_50L, row.amountMinor)
-        assertEquals("обед", row.note)
+        assertEquals(300L, row.amountMinor)
+        assertEquals("дорога", row.note)
+        assertEquals(today.minusDays(1).toString(), row.date)
         assertTrue(model.finished.value)
+        val edit = checkNotNull(model.takeCategoryEdit())
+        assertEquals(id, edit.change.txnId)
+        assertNull(model.takeCategoryEdit())
+
+        val undo = CategoryEditUndoViewModel(TxnRepository(fakes.txnDao, fakes.accountDao))
+        undo.offer(edit)
+        undo.finish(edit, undo = true)
+        undo.finish(edit, undo = true)
+        advanceUntilIdle()
+        val restored = fakes.txnDao.rows.value.single()
+        assertEquals(original, restored.copy(updatedAt = original.updatedAt))
+        assertTrue(restored.updatedAt > row.updatedAt)
+        assertNull(undo.pending.value)
+        assertNull(undo.messages.value)
+    }
+
+    @Test
+    fun `clearing the category can be undone unless a newer change won`() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        val repo = TxnRepository(fakes.txnDao, fakes.accountDao)
+        val original = repo.addExpense(
+            "acc-rub", com.corriente.money.Money(com.corriente.money.Minor(1250), com.corriente.money.CurrencyCode("RUB")),
+            "cat-food", today,
+        )
+        val model = vm(fakes, editingTxnId = original.id)
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+        assertTrue(model.selectCategoryAndSave(null))
+        advanceUntilIdle()
+        assertNull(fakes.txnDao.rows.value.single().categoryId)
+
+        val edit = checkNotNull(model.takeCategoryEdit())
+        val undo = CategoryEditUndoViewModel(repo)
+        undo.offer(edit.copy(savedAtMs = 0))
+        undo.finish(checkNotNull(undo.pending.value), undo = true)
+        assertEquals(R.string.txn_category_undo_unavailable, undo.messages.value?.resId)
+        assertNull(fakes.txnDao.rows.value.single().categoryId)
+
+        val newer = fakes.txnDao.rows.value.single().copy(note = "синхронизация")
+        fakes.txnDao.update(newer)
+        undo.consumeMessage()
+        undo.offer(edit)
+        undo.finish(edit, undo = true)
+        advanceUntilIdle()
+        assertEquals(newer, fakes.txnDao.rows.value.single())
+        assertEquals(R.string.txn_category_undo_unavailable, undo.messages.value?.resId)
+
+        repo.deleteById(original.id)
+        assertFalse(repo.undoEntryEdit(edit.change))
+        assertTrue(fakes.txnDao.rows.value.isEmpty())
+    }
+
+    @Test
+    fun `failed category write and explicit save leave no category undo event`() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        val repo = TxnRepository(fakes.txnDao, fakes.accountDao)
+        val original = repo.addExpense(
+            "acc-rub", com.corriente.money.Money(com.corriente.money.Minor(1250), com.corriente.money.CurrencyCode("RUB")),
+            "cat-food", today,
+        )
+        val model = vm(fakes, editingTxnId = original.id)
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+
+        fakes.txnDao.failWith = IllegalStateException("Ошибка записи")
+        assertTrue(model.selectCategoryAndSave(null))
+        advanceUntilIdle()
+        assertEquals(original, repo.getById(original.id))
+        assertNull(model.takeCategoryEdit())
+        assertFalse(model.finished.value)
+        assertEquals(R.string.txn_entry_error_save, model.messages.value?.resId)
+
+        fakes.txnDao.failWith = null
+        assertTrue(model.save())
+        advanceUntilIdle()
+        assertTrue(model.finished.value)
+        assertNull(fakes.txnDao.rows.value.single().categoryId)
+        assertNull(model.takeCategoryEdit())
     }
 
     // U06: «есть изменения» — относительно исходной формы, а не «нажимал ли что-то».

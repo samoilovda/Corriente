@@ -6,9 +6,11 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.corriente.app.R
+import com.corriente.app.ui.common.CategoryEdit
 import com.corriente.app.ui.common.WritingViewModel
 import com.corriente.app.ui.common.uiMessage
 import com.corriente.data.db.entity.CategoryKind
+import com.corriente.data.db.entity.TxnKind
 import com.corriente.data.model.Account
 import com.corriente.data.model.Category
 import com.corriente.data.model.Txn
@@ -244,6 +246,10 @@ class TxnEntryViewModel(
 
     private val _finished = MutableStateFlow(false)
     val finished: StateFlow<Boolean> = _finished
+
+    private var savedCategoryEdit: CategoryEdit? = null
+
+    fun takeCategoryEdit(): CategoryEdit? = savedCategoryEdit.also { savedCategoryEdit = null }
 
     /**
      * R5.3: операция, только что удалённая с этого экрана и ещё не подтверждённая
@@ -614,10 +620,11 @@ class TxnEntryViewModel(
     fun selectCategoryAndSave(id: String?): Boolean {
         val previous = uiState.value.selectedCategoryId
         selectCategory(id)
-        return if (isEditing) id != previous && save(id) else save(id)
+        if (isEditing && id == previous) return false
+        return save(id, quickCategoryEdit = isEditing)
     }
 
-    private fun save(categoryId: String?): Boolean {
+    private fun save(categoryId: String?, quickCategoryEdit: Boolean = false): Boolean {
         val state = uiState.value
         if (!state.canSave) return false
         val currency = state.currency ?: return false
@@ -640,10 +647,13 @@ class TxnEntryViewModel(
             },
         ) {
             if (editingTxnId != null) {
-                txns.updateEntry(
-                    editingTxnId, accountId, money, categoryId, state.date, note,
-                    kind = if (state.kind == EntryKind.INCOME) com.corriente.data.db.entity.TxnKind.INCOME else com.corriente.data.db.entity.TxnKind.EXPENSE,
-                )
+                val kind = if (state.kind == EntryKind.INCOME) TxnKind.INCOME else TxnKind.EXPENSE
+                if (quickCategoryEdit) {
+                    val change = txns.updateEntryWithUndo(editingTxnId, accountId, money, categoryId, state.date, note, kind)
+                    savedCategoryEdit = CategoryEdit(change)
+                } else {
+                    txns.updateEntry(editingTxnId, accountId, money, categoryId, state.date, note, kind)
+                }
             } else {
                 when (state.kind) {
                     EntryKind.EXPENSE -> txns.addExpense(accountId, money, categoryId, state.date, note)

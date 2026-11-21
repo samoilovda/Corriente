@@ -14,16 +14,22 @@ import com.corriente.app.CorrienteApplication
 import com.corriente.app.MainActivity
 import com.corriente.app.R
 import com.corriente.app.clearMutableTables
+import com.corriente.app.navigation.NavLayout
+import com.corriente.app.navigation.navLayoutFor
 import com.corriente.data.db.entity.AccountEntity
 import com.corriente.data.db.entity.AccountKind
 import com.corriente.data.db.entity.CategoryEntity
 import com.corriente.data.db.entity.CategoryKind
+import com.corriente.money.CurrencyCode
+import com.corriente.money.Minor
+import com.corriente.money.Money
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.LocalDate
 
 /**
  * R5.1: сценарий целиком — FAB «Записать расход» → выбор категории → ввод суммы по клавиатуре
@@ -85,7 +91,46 @@ class TxnEntryFlowInstrumentedTest {
         // Сумма встречается и в строке операции, и в подытоге дня (единственный расход за день) —
         // поэтому onAllNodesWithText + первый, а не onNodeWithText (тот требует ровно один узел).
         composeRule.onAllNodesWithText("-12.50\u00A0₽").onFirst().assertExists()
+        composeRule.onNodeWithText(composeRule.activity.getString(R.string.undo)).performClick()
+        composeRule.waitUntil(10_000) {
+            !runBlocking { container().database.txnDao().observeAnyExist().first() }
+        }
     }
+
+    @Test
+    fun quickCategoryEditCanBeUndoneAfterTheFormCloses() {
+        val activity = composeRule.activity
+        val twoPane = navLayoutFor(activity.resources.configuration.screenWidthDp) == NavLayout.RAIL_TWO_PANE
+        val emptyPane = activity.getString(R.string.txn_pane_empty_title)
+        if (twoPane) composeRule.onNodeWithText(emptyPane).assertExists()
+        val container = container()
+        val original = runBlocking {
+            container.database.categoryDao().insert(
+                CategoryEntity(id = "ui-test-taxi", name = "Такси-тест", kind = CategoryKind.EXPENSE, color = 0),
+            )
+            container.txnRepository.addExpense(
+                "ui-test-cash", Money(Minor(1250), CurrencyCode("RUB")), "ui-test-food", LocalDate.now(), "Обед-тест",
+            )
+        }
+        composeRule.waitUntil(10_000) { composeRule.onAllNodes(hasScrollAction()).fetchSemanticsNodes().size == 1 }
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Обед-тест"))
+        composeRule.onNodeWithText("Обед-тест").performClick()
+        val category = activity.getString(R.string.txn_entry_category)
+        composeRule.onNodeWithContentDescription("$category: Еда-тест").performClick()
+        composeRule.onNodeWithText("Такси-тест").performClick()
+
+        val message = activity.getString(R.string.txn_category_saved_message)
+        composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText(message).fetchSemanticsNodes().isNotEmpty() }
+        if (twoPane) composeRule.onNodeWithText(emptyPane).assertExists()
+        composeRule.onNodeWithText(activity.getString(R.string.undo)).performClick()
+        composeRule.waitUntil(10_000) {
+            runBlocking { container.database.txnDao().getById(original.id)?.categoryId } == "ui-test-food"
+        }
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Обед-тест"))
+        composeRule.onAllNodesWithText("Еда-тест").onFirst().assertExists()
+    }
+
+    private fun container() = (composeRule.activity.applicationContext as CorrienteApplication).container
 
     // U06: изменённая форма не теряется молча — «Назад» спрашивает; «Продолжить ввод» оставляет введённое,
     // «Сбросить» уходит без записи.

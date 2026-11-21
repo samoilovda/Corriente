@@ -21,10 +21,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.corriente.app.R
 import com.corriente.app.corrienteContainer
 import com.corriente.app.ui.common.EmptyState
+import com.corriente.app.ui.common.categoryEditUndoViewModel
 import com.corriente.app.ui.transactions.TransactionsScreen
 import com.corriente.app.ui.transfer.TransferEntryScreen
 import com.corriente.app.ui.transfer.TransferEntryViewModel
@@ -101,8 +103,10 @@ fun TransactionsTwoPane(
 
 @Composable
 private fun EntryPane(entry: Detail.Entry, onDone: () -> Unit, onCreateAccount: () -> Unit) {
+    val undo = categoryEditUndoViewModel(checkNotNull(LocalViewModelStoreOwner.current))
     TxnEntryScreen(
         onDone = onDone,
+        onCategoryEdited = undo::offer,
         onCreateAccount = onCreateAccount,
         editingTxnId = entry.editingId,
         initialKind = entry.kind,

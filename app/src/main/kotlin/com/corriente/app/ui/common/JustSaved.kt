@@ -14,7 +14,7 @@ object JustSaved {
     data class Entry(val txnId: String, val text: String, val savedAtMs: Long = System.currentTimeMillis()) {
         /** Сколько ещё можно предлагать «Отменить» в момент [nowMs]; 0 — уже поздно, весточку не показывать. */
         fun remainingMs(nowMs: Long, windowMs: Long = WINDOW_MS): Long =
-            (savedAtMs + windowMs - nowMs).coerceIn(0, windowMs)
+            undoRemainingMs(savedAtMs, nowMs, windowMs)
     }
 
     /** Окно «Отменить» после записи (как у удаления, R5.3). */
@@ -22,3 +22,6 @@ object JustSaved {
 
     val pending = MutableStateFlow<Entry?>(null)
 }
+
+internal fun undoRemainingMs(savedAtMs: Long, nowMs: Long, windowMs: Long): Long =
+    (savedAtMs + windowMs - nowMs).coerceIn(0, windowMs)

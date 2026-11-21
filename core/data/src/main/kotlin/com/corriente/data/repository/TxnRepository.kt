@@ -234,6 +234,10 @@ class TxnRepository(
 
     suspend fun getById(id: String): Txn? = txnDao.getById(id)?.toDomain()
 
+    class EntryEdit internal constructor(internal val before: TxnEntity, internal val after: TxnEntity) {
+        val txnId: String get() = after.id
+    }
+
     /**
      * Правка расхода/дохода (T1.6): сумма, категория, дата, заметка, счёт. Валюта суммы обязана
      * совпадать с валютой нового счёта (I-15) — при смене счёта на другую валюту вызывающий
@@ -248,7 +252,28 @@ class TxnRepository(
         note: String?,
         /** Расход ⇄ доход: «записал не тем видом» исправляется правкой. null — вид не меняется. */
         kind: TxnKind? = null,
-    ): Txn {
+    ): Txn = editEntry(id, accountId, amount, categoryId, date, note, kind, keepUndo = false).after.toDomain()
+
+    suspend fun updateEntryWithUndo(
+        id: String,
+        accountId: String,
+        amount: Money,
+        categoryId: String?,
+        date: LocalDate,
+        note: String?,
+        kind: TxnKind,
+    ): EntryEdit = editEntry(id, accountId, amount, categoryId, date, note, kind, keepUndo = true)
+
+    private suspend fun editEntry(
+        id: String,
+        accountId: String,
+        amount: Money,
+        categoryId: String?,
+        date: LocalDate,
+        note: String?,
+        kind: TxnKind?,
+        keepUndo: Boolean,
+    ): EntryEdit {
         val existing = requireNotNull(txnDao.getById(id)) { "Transaction $id not found" }
         require(existing.kind == TxnKind.EXPENSE || existing.kind == TxnKind.INCOME) { "Only expense/income are editable here" }
         require(kind == null || kind == TxnKind.EXPENSE || kind == TxnKind.INCOME) { "Entry kind must be expense or income" }
@@ -261,13 +286,30 @@ class TxnRepository(
             categoryId = categoryId,
             date = date.toString(),
             note = note,
-            updatedAt = System.currentTimeMillis(),
+            updatedAt = nextEditTime(existing),
         )
         // Вид категории проверяем только если её меняют: старые операции с «чужой» категорией (до A2.5) можно править.
-        validate(updated, checkCategoryKind = existing.categoryId != categoryId || newKind != existing.kind)
-        txnDao.update(updated)
-        return updated.toDomain()
+        val categoryChanged = existing.categoryId != categoryId || newKind != existing.kind
+        if (keepUndo) {
+            val replaced = txnDao.updateIfUnchanged(existing, updated) { validate(updated, checkCategoryKind = categoryChanged) }
+            check(replaced) { "Transaction changed while editing" }
+        } else {
+            validate(updated, checkCategoryKind = categoryChanged)
+            txnDao.update(updated)
+        }
+        return EntryEdit(existing, updated)
     }
+
+    /** Восстанавливает данные строки новым обновлением, которое подхватят триггеры синхронизации. */
+    suspend fun undoEntryEdit(edit: EntryEdit): Boolean {
+        val restored = edit.before.copy(updatedAt = nextEditTime(edit.after))
+        return txnDao.updateIfUnchanged(edit.after, restored) {
+            validate(restored, checkCategoryKind = false)
+        }
+    }
+
+    private fun nextEditTime(current: TxnEntity): Long =
+        maxOf(System.currentTimeMillis(), current.updatedAt + 1)
 
     suspend fun delete(txn: Txn) {
         txnDao.delete(txn.toEntity())

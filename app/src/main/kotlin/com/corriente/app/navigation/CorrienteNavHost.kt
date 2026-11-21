@@ -54,6 +54,7 @@ import androidx.navigation.navArgument
 import androidx.navigation.navDeepLink
 import com.corriente.app.ui.accountbalance.AccountBalanceScreen
 import com.corriente.app.ui.accounts.AccountsScreen
+import com.corriente.app.ui.common.categoryEditUndoViewModel
 import com.corriente.app.ui.applock.AppLockSettingsScreen
 import com.corriente.app.ui.budgets.BudgetsScreen
 import com.corriente.app.ui.categories.CategoriesScreen
@@ -399,9 +400,12 @@ fun CorrienteNavHost(widgetEntry: EntryKind? = null, deepLinkIntent: Intent? = n
                 "$TXN_EDIT_ROUTE/{txnId}",
                 arguments = listOf(navArgument("txnId") { type = NavType.StringType }),
             ) { entry ->
+                val source = remember(entry) { navController.previousBackStackEntry }
+                val undo = if (source != null) categoryEditUndoViewModel(source) else null
                 TxnEntryScreen(
                     onDone = { navController.popBackStack() },
                     editingTxnId = entry.arguments?.getString("txnId"),
+                    onCategoryEdited = { undo?.offer(it) },
                 )
             }
             composable(

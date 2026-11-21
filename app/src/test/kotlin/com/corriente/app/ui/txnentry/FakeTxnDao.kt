@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 
 /** In-memory [TxnDao] для теста ViewModel ввода операции. */
-class FakeTxnDao : TxnDao {
+class FakeTxnDao : TxnDao() {
 
     val rows = MutableStateFlow<List<TxnEntity>>(emptyList())
 
