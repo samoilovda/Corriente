@@ -2,6 +2,8 @@ package com.corriente.app.ui.txnentry
 
 import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.isDialog
@@ -11,8 +13,11 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.corriente.app.CorrienteApplication
 import com.corriente.app.MainActivity
@@ -177,6 +182,26 @@ class TxnEntryFlowInstrumentedTest {
                 } ?: false
             }
         }
+    }
+
+    @Test
+    fun swipingBetweenKeypadAndCategoriesKeepsTheAmountAndRestoresTheKeys() {
+        val activity = composeRule.activity
+        composeRule.onNodeWithContentDescription(activity.getString(R.string.txn_add_expense)).performClick()
+        for (digit in "12345") composeRule.onNodeWithText(digit.toString()).performClick()
+
+        composeRule.onNodeWithText("4").performTouchInput {
+            swipe(center, center - Offset(0f, height * 3f), durationMillis = 320)
+        }
+        composeRule.onNodeWithText("Еда-тест").assertIsDisplayed()
+        composeRule.onNodeWithText("12345").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("txn-entry-category-handle").performTouchInput {
+            swipe(center, center + Offset(0f, height * 12f), durationMillis = 320)
+        }
+        composeRule.onNodeWithText("4").assertIsDisplayed()
+        composeRule.onNodeWithText("12345").assertIsDisplayed()
+        org.junit.Assert.assertFalse(runBlocking { container().database.txnDao().observeAnyExist().first() })
     }
 
     private fun container() = (composeRule.activity.applicationContext as CorrienteApplication).container

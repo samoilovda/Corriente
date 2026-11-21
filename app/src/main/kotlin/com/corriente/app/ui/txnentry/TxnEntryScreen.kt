@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import com.corriente.app.UiPrefs
 import com.corriente.app.ui.theme.LocalCorrienteColors
 import androidx.compose.material.icons.filled.PushPin
@@ -428,9 +429,9 @@ fun TxnEntryScreen(
                         targetState = categoriesOpen,
                         transitionSpec = {
                             if (targetState) {
-                                (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut())
+                                slideInVertically { it } togetherWith slideOutVertically { -it }
                             } else {
-                                (slideInVertically { -it } + fadeIn()) togetherWith (slideOutVertically { it } + fadeOut())
+                                slideInVertically { -it } togetherWith slideOutVertically { it }
                             }.using(SizeTransform(clip = true))
                         },
                         label = "keypadOrCategories",
@@ -443,7 +444,9 @@ fun TxnEntryScreen(
                             ) {
                                 Box(
                                     // Ручка повыше полоски — за неё удобно взяться пальцем.
-                                    Modifier.fillMaxWidth().height(28.dp).then(panelDrag.handleModifier()),
+                                    Modifier.fillMaxWidth().height(28.dp)
+                                        .testTag("txn-entry-category-handle")
+                                        .then(panelDrag.handleModifier()),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Box(
