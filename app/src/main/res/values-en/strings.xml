@@ -141,6 +141,7 @@
     <string name="accounts_archive">Archive</string>
     <string name="accounts_delete">Delete</string>
     <string name="accounts_archived">Archived</string>
+    <string name="accounts_projected_balance">After future transactions — %1$s</string>
     <string name="accounts_unarchive">Restore from archive</string>
     <string name="accounts_empty">No accounts yet. Add the first one with the "+" button.</string>
     <string name="accounts_error_save">Could not save the account</string>

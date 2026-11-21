@@ -3,6 +3,7 @@ package com.corriente.data.repository
 import com.corriente.data.db.buildFtsPrefixQuery
 import com.corriente.data.db.nameMatchesQuery
 import com.corriente.data.db.dao.AccountDao
+import com.corriente.data.db.dao.AccountDeltaThroughRow
 import com.corriente.data.db.dao.CategoryDao
 import com.corriente.data.db.dao.TxnDao
 import com.corriente.data.db.entity.TxnEntity
@@ -61,6 +62,9 @@ class TxnRepository(
     /** Сумма движений по каждому счёту (F2.1) — агрегат из SQL, не скан всей таблицы. */
     fun observeAccountDeltas(): Flow<Map<String, Long>> =
         txnDao.observeAccountDeltas().map { rows -> rows.associate { it.accountId to it.deltaMinor } }
+
+    fun observeAccountDeltasThrough(date: LocalDate): Flow<Map<String, AccountDeltaThroughRow>> =
+        txnDao.observeAccountDeltasThrough(date.toString()).map { rows -> rows.associateBy { it.accountId } }
 
     /** Есть ли в БД хоть одна операция (F2.1/F2.5). */
     fun observeAnyExist(): Flow<Boolean> = txnDao.observeAnyExist()

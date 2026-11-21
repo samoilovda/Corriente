@@ -90,25 +90,15 @@ abstract class TxnDao {
      * минус, доход/перевод-приёмник — плюс; всё в самом SQL. Знак валюты счёта единствен (I-15),
      * поэтому `GROUP BY account_id, currency_code` даёт одну строку на счёт.
      */
-    @Query(
-        """
-        SELECT account_id AS accountId, currency_code AS currencyCode, SUM(delta) AS deltaMinor FROM (
-            SELECT account_id, currency_code,
-                CASE kind
-                    WHEN 'INCOME' THEN amount_minor
-                    WHEN 'ADJUSTMENT' THEN amount_minor
-                    WHEN 'EXPENSE' THEN -amount_minor
-                    WHEN 'TRANSFER' THEN -amount_minor
-                END AS delta
-            FROM txn
-            UNION ALL
-            SELECT to_account_id AS account_id, to_currency_code AS currency_code, to_amount_minor AS delta
-            FROM txn WHERE kind = 'TRANSFER'
-        )
-        GROUP BY account_id, currency_code
-        """,
-    )
+    @Query("SELECT account_id AS accountId, currency_code AS currencyCode, SUM(delta) AS deltaMinor " + ACCOUNT_MOVEMENTS)
     abstract fun observeAccountDeltas(): Flow<List<AccountDeltaRow>>
+
+    /** Остаток на дату и с учётом будущих записей строятся из одного снимка движений. */
+    @Query(
+        "SELECT account_id AS accountId, SUM(delta) AS deltaMinor, " +
+            "SUM(CASE WHEN date <= :through THEN delta ELSE 0 END) AS throughMinor " + ACCOUNT_MOVEMENTS,
+    )
+    abstract fun observeAccountDeltasThrough(through: String): Flow<List<AccountDeltaThroughRow>>
 
     @Query("SELECT * FROM txn WHERE id = :id")
     abstract suspend fun getById(id: String): TxnEntity?
@@ -160,3 +150,20 @@ abstract class TxnDao {
     )
     abstract fun search(ftsQuery: String, accountIds: List<String>, categoryIds: List<String>): Flow<List<TxnEntity>>
 }
+
+private const val ACCOUNT_MOVEMENTS = """
+    FROM (
+        SELECT account_id, currency_code, date,
+            CASE kind
+                WHEN 'INCOME' THEN amount_minor
+                WHEN 'ADJUSTMENT' THEN amount_minor
+                WHEN 'EXPENSE' THEN -amount_minor
+                WHEN 'TRANSFER' THEN -amount_minor
+            END AS delta
+        FROM txn
+        UNION ALL
+        SELECT to_account_id AS account_id, to_currency_code AS currency_code, date, to_amount_minor AS delta
+        FROM txn WHERE kind = 'TRANSFER'
+    )
+    GROUP BY account_id, currency_code
+"""

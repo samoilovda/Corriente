@@ -1,6 +1,7 @@
 package com.corriente.data.repository
 
 import com.corriente.data.db.dao.AccountDeltaRow
+import com.corriente.data.db.dao.AccountDeltaThroughRow
 import com.corriente.data.db.dao.TxnDao
 import com.corriente.data.db.entity.TxnEntity
 import com.corriente.data.db.entity.TxnKind
@@ -63,7 +64,16 @@ class FakeTxnDao : TxnDao() {
     override suspend fun recentAccountIds(limit: Int): List<String> =
         rows.value.sortedByDescending { it.createdAt }.take(limit).map { it.accountId }
 
-    override fun observeAccountDeltas(): Flow<List<AccountDeltaRow>> = rows.map { list ->
+    override fun observeAccountDeltas(): Flow<List<AccountDeltaRow>> = rows.map(::accountDeltas)
+
+    override fun observeAccountDeltasThrough(through: String): Flow<List<AccountDeltaThroughRow>> = rows.map { list ->
+        val throughByAccount = accountDeltas(list.filter { it.date <= through }).associateBy { it.accountId }
+        accountDeltas(list).map { full ->
+            AccountDeltaThroughRow(full.accountId, full.deltaMinor, throughByAccount[full.accountId]?.deltaMinor ?: 0L)
+        }
+    }
+
+    private fun accountDeltas(list: List<TxnEntity>): List<AccountDeltaRow> {
         val acc = HashMap<Pair<String, String>, Long>()
         list.forEach { t ->
             val signed = when (t.kind) {
@@ -75,7 +85,7 @@ class FakeTxnDao : TxnDao() {
                 acc.merge(t.toAccountId!! to t.toCurrencyCode!!, t.toAmountMinor!!) { a, b -> a + b }
             }
         }
-        acc.map { (k, v) -> AccountDeltaRow(k.first, k.second, v) }
+        return acc.map { (k, v) -> AccountDeltaRow(k.first, k.second, v) }
     }
 
     override suspend fun deleteAll() { rows.value = emptyList() }

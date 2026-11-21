@@ -14,10 +14,7 @@ import com.corriente.data.model.Account
 import com.corriente.data.repository.AccountRepository
 import com.corriente.data.repository.CurrencyRepository
 import com.corriente.data.repository.TxnRepository
-import java.time.LocalDate
 import com.corriente.data.usecase.AccountBalanceUseCase
-import com.corriente.data.usecase.accountBalance
-import kotlinx.coroutines.flow.first
 import com.corriente.data.usecase.totalsByCurrency
 import com.corriente.money.AmountInput
 import com.corriente.money.Currency
@@ -28,11 +25,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 /** Счёт вместе с его валютой — [Currency] нужна для форматирования сумм (MoneyFormatter). */
-data class AccountRow(val account: Account, val currency: Currency, val balance: Money? = null)
+data class AccountRow(
+    val account: Account,
+    val currency: Currency,
+    val balance: Money? = null,
+    val projectedBalance: Money? = null,
+)
 
 /**
  * Счета одной валюты и итог по ней (T1.7). [total] = null, если ни один счёт валюты не помечен
@@ -54,6 +59,7 @@ data class AccountsUiState(
     val groups: List<CurrencyBalanceGroup> = emptyList(),
     val archived: List<AccountRow> = emptyList(),
     val activeCurrencies: List<Currency> = emptyList(),
+    val balanceDate: LocalDate? = null,
 )
 
 /** Форма создания/редактирования счёта: значения ровно как их ввёл пользователь. */
@@ -85,6 +91,9 @@ data class AccountEditor(
 
 private fun fallbackCurrency(code: CurrencyCode): Currency =
     Currency(code, minorUnits = 2, displayScale = 2, symbol = code.code)
+
+private fun AccountsUiState.activeRow(id: String): AccountRow? =
+    groups.asSequence().flatMap { it.rows.asSequence() }.firstOrNull { it.account.id == id }
 
 private fun Account.toRow(currenciesByCode: Map<String, Currency>): AccountRow =
     AccountRow(this, currenciesByCode[currency.code] ?: fallbackCurrency(currency))
@@ -124,7 +133,13 @@ internal fun hasAmountDigits(text: String): Boolean = text.any { it in '0'..'9' 
  * Корректировка баланса, которую сейчас вводит пользователь: счёт, его валюта и расчётный остаток **на сегодня**
  * ([balance]). Операции с будущей датой в нём не учтены — их сумма в [upcoming] (иначе поправка «съела» бы их).
  */
-data class AdjustTarget(val account: Account, val currency: Currency, val balance: Money, val upcoming: Money? = null)
+data class AdjustTarget(
+    val account: Account,
+    val currency: Currency,
+    val balance: Money,
+    val date: LocalDate,
+    val upcoming: Money? = null,
+)
 
 class AccountsViewModel(
     private val accounts: AccountRepository,
@@ -134,12 +149,19 @@ class AccountsViewModel(
     private val today: () -> LocalDate = LocalDate::now,
 ) : WritingViewModel() {
 
+    private val currentDay = MutableStateFlow(today())
+
+    fun refreshToday() {
+        currentDay.value = today()
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val uiState: StateFlow<AccountsUiState> = combine(
-        balances.observeBalances(),
+        currentDay.flatMapLatest { day -> balances.observeBalancesThrough(day).map { day to it } },
         accounts.observeArchived(),
         currencies.observeAll(),
         currencies.observeActive(),
-    ) { accountBalances, archived, allCurrencies, activeCurrencies ->
+    ) { (day, accountBalances), archived, allCurrencies, activeCurrencies ->
         val byCode = allCurrencies.associateBy { it.code.code }
         val totals = totalsByCurrency(accountBalances)
         val groups = accountBalances.groupBy { it.account.currency }.entries
@@ -149,7 +171,9 @@ class AccountsViewModel(
                 CurrencyBalanceGroup(
                     currency = currency,
                     rows = group.sortedBy { it.account.displayOrder }
-                        .map { AccountRow(it.account, currency, it.balance) },
+                        .map { (account, balance, fullBalance) ->
+                            AccountRow(account, currency, balance, fullBalance.takeIf { it != balance })
+                        },
                     total = totals[code],
                 )
             }
@@ -157,6 +181,7 @@ class AccountsViewModel(
             groups = groups,
             archived = archived.map { it.toRow(byCode) },
             activeCurrencies = activeCurrencies,
+            balanceDate = day,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AccountsUiState())
 
@@ -198,30 +223,20 @@ class AccountsViewModel(
         _editor.value = null
     }
 
-    private val _adjust = MutableStateFlow<AdjustTarget?>(null)
-    val adjust: StateFlow<AdjustTarget?> = _adjust
+    private val adjustAccountId = MutableStateFlow<String?>(null)
+    val adjust: StateFlow<AdjustTarget?> = combine(adjustAccountId, uiState) { id, state ->
+        val day = state.balanceDate ?: return@combine null
+        val row = id?.let(state::activeRow) ?: return@combine null
+        val balance = row.balance ?: return@combine null
+        AdjustTarget(row.account, row.currency, balance, day, row.projectedBalance?.minus(balance))
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    /** Открыть «Корректировку баланса» для счёта; остаток берётся из уже посчитанных балансов. */
     fun startAdjust(accountId: String) {
-        val row = uiState.value.groups.flatMap { it.rows }.firstOrNull { it.account.id == accountId } ?: return
-        val total = row.balance ?: return
-        val repo = txns
-        viewModelScope.launch {
-            // Остаток на сегодня = полный остаток минус движения с датой позже сегодняшней.
-            val future = if (repo == null) {
-                emptyList()
-            } else {
-                repo.observeRange(today().plusDays(1), LocalDate.of(9999, 12, 31)).first()
-            }
-            val zeroBased = row.account.copy(openingBalance = Money(Minor(0), row.account.currency))
-            val upcoming = accountBalance(zeroBased, future)
-            val balance = if (upcoming.amount.raw == 0L) total else total - upcoming
-            _adjust.value = AdjustTarget(row.account, row.currency, balance, upcoming.takeIf { it.amount.raw != 0L })
-        }
+        if (uiState.value.activeRow(accountId) != null) adjustAccountId.value = accountId
     }
 
     fun closeAdjust() {
-        _adjust.value = null
+        adjustAccountId.value = null
     }
 
     /**
@@ -230,22 +245,27 @@ class AccountsViewModel(
      * @return false, если число не разобрано или запись уже идёт; совпадающий остаток просто закрывает диалог.
      */
     fun saveAdjust(actualText: String): Boolean {
-        val target = _adjust.value ?: return false
+        val target = adjust.value ?: return false
+        if (target.account.id != adjustAccountId.value) return false
         val repo = txns ?: return false
         if (!hasAmountDigits(actualText)) return false
+        if (target.date != today()) {
+            refreshToday()
+            return false
+        }
         val actual = openingBalanceMinor(actualText, target.currency)
         val delta = (Money(actual, target.currency.code) - target.balance).amount.raw // I-3: через Money
         if (delta == 0L) {
-            _adjust.value = null
+            closeAdjust()
             return true
         }
         // W3: повторный тап до конца записи не пишет вторую поправку от того же остатка.
         return launchWrite(
             onError = { uiMessage(R.string.adjust_error_save) },
-            onSuccess = { _adjust.value = null },
+            onSuccess = ::closeAdjust,
             key = WRITE_ADJUST,
         ) {
-            repo.addAdjustment(target.account.id, Money(Minor(delta), target.currency.code), today())
+            repo.addAdjustment(target.account.id, Money(Minor(delta), target.currency.code), target.date)
         }
     }
 

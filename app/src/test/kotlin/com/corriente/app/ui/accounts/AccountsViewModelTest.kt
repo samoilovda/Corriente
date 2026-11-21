@@ -2,6 +2,7 @@ package com.corriente.app.ui.accounts
 
 import com.corriente.app.ui.currencies.FakeCurrencyDao
 import com.corriente.app.ui.txnentry.FakeTxnDao
+import com.corriente.data.db.entity.AccountEntity
 import com.corriente.data.db.entity.AccountKind
 import com.corriente.data.db.entity.CurrencyEntity
 import com.corriente.data.repository.AccountRepository
@@ -30,6 +31,7 @@ import org.junit.Before
 import org.junit.Test
 import kotlinx.coroutines.flow.first
 import com.corriente.data.model.Txn
+import java.time.LocalDate
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AccountsViewModelTest {
@@ -49,13 +51,14 @@ class AccountsViewModelTest {
 
     private lateinit var txnRepository: TxnRepository
 
-    private fun build(): Triple<AccountsViewModel, FakeAccountDao, CurrencyRepository> {
+    private fun build(today: () -> LocalDate = LocalDate::now): Triple<AccountsViewModel, FakeAccountDao, CurrencyRepository> {
         val accountDao = FakeAccountDao()
         val txnDao = FakeTxnDao()
         val currencyDao = FakeCurrencyDao(
             listOf(
                 currencyEntity("RUB", 2, active = true),
                 currencyEntity("USD", 2, active = true),
+                currencyEntity("UZS", 2, active = true),
                 currencyEntity("CLP", 0, active = false),
             ),
         )
@@ -67,6 +70,7 @@ class AccountsViewModelTest {
             currencies,
             AccountBalanceUseCase(accountRepository, txnRepository),
             txnRepository,
+            today = today,
         )
         return Triple(vm, accountDao, currencies)
     }
@@ -376,6 +380,52 @@ class AccountsViewModelTest {
 
         val adj = txnRepository.observeAll().first().filterIsInstance<Txn.Adjustment>().single()
         assertEquals(-50_000L, adj.delta.amount.raw)
+    }
+
+    @Test
+    fun `accounts and an open adjustment move to the new day together`() = runTest(dispatcher) {
+        var day = LocalDate.of(2026, 4, 30)
+        val (vm, dao, _) = build { day }
+        backgroundScope.observe(vm)
+        backgroundScope.launch { vm.adjust.collect {} }
+        val uzs = CurrencyCode("UZS")
+        val usd = CurrencyCode("USD")
+        dao.insert(AccountEntity("cash", "Наличные", "UZS", AccountKind.CASH, 800_000_00, 0))
+        dao.insert(AccountEntity("card", "Карта", "USD", AccountKind.CARD, 100_00, 0))
+        dao.insert(AccountEntity("debt", "Долг", "UZS", AccountKind.DEBT, -50_000_00, 0, includeInTotal = false))
+        val tomorrow = day.plusDays(1)
+        txnRepository.addExpense("cash", Money(Minor(100_000_00), uzs), null, tomorrow)
+        txnRepository.addTransfer("debt", Money(Minor(20_000_00), uzs), "card", Money(Minor(2_00), usd), tomorrow)
+        txnRepository.addIncome("debt", Money(Minor(30_000_00), uzs), null, tomorrow)
+        txnRepository.addAdjustment("debt", Money(Minor(-10_000_00), uzs), tomorrow)
+        advanceUntilIdle()
+
+        fun row(id: String) = activeRows(vm).single { it.account.id == id }
+        fun groupTotal(code: CurrencyCode) = vm.uiState.value.groups.single { it.currency.code == code }.total
+
+        assertEquals(Money(Minor(800_000_00), uzs), row("cash").balance)
+        assertEquals(Money(Minor(700_000_00), uzs), row("cash").projectedBalance)
+        assertEquals(row("cash").balance, groupTotal(uzs))
+        assertNull(row("debt").projectedBalance)
+        assertEquals(Money(Minor(100_00), usd), groupTotal(usd))
+        assertEquals(Money(Minor(102_00), usd), row("card").projectedBalance)
+
+        vm.startAdjust("cash")
+        advanceUntilIdle()
+        assertEquals(row("cash").balance, vm.adjust.value?.balance)
+        assertEquals(Money(Minor(-100_000_00), uzs), vm.adjust.value?.upcoming)
+
+        day = tomorrow
+        assertFalse(vm.saveAdjust("700000"))
+        vm.refreshToday()
+        advanceUntilIdle()
+        assertEquals(Money(Minor(700_000_00), uzs), row("cash").balance)
+        assertEquals(row("cash").balance, groupTotal(uzs))
+        assertEquals(row("cash").balance, vm.adjust.value?.balance)
+        assertNull(row("cash").projectedBalance)
+        assertNull(vm.adjust.value?.upcoming)
+        assertEquals(Money(Minor(102_00), usd), groupTotal(usd))
+        assertNull(row("card").projectedBalance)
     }
 
     @Test

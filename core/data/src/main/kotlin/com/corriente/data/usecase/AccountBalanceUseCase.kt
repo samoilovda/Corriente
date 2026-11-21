@@ -10,8 +10,13 @@ import com.corriente.money.Money
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import java.time.LocalDate
 
-data class AccountBalance(val account: Account, val balance: Money)
+data class AccountBalance(
+    val account: Account,
+    val balance: Money,
+    val fullBalance: Money = balance,
+)
 
 /**
  * Баланс счёта = его остаток "на начало" плюс всё, что через него прошло (T1.7).
@@ -60,12 +65,23 @@ class AccountBalanceUseCase(
      */
     fun observeBalances(): Flow<List<AccountBalance>> =
         combine(accountRepository.observeActive(), txnRepository.observeAccountDeltas()) { accounts, deltas ->
+            accounts.map { account -> AccountBalance(account, account.withDelta(deltas[account.id] ?: 0L)) }
+        }
+
+    /** Остатки по [date] включительно и полные остатки активных счетов. */
+    fun observeBalancesThrough(date: LocalDate): Flow<List<AccountBalance>> =
+        combine(accountRepository.observeActive(), txnRepository.observeAccountDeltasThrough(date)) { accounts, deltas ->
             accounts.map { account ->
-                val delta = deltas[account.id] ?: 0L
-                val raw = Math.addExact(account.openingBalance.amount.raw, delta) // I-3
-                AccountBalance(account, Money(Minor(raw), account.currency))
+                val delta = deltas[account.id]
+                AccountBalance(
+                    account,
+                    balance = account.withDelta(delta?.throughMinor ?: 0L),
+                    fullBalance = account.withDelta(delta?.deltaMinor ?: 0L),
+                )
             }
         }
+
+    private fun Account.withDelta(delta: Long): Money = openingBalance + Money(Minor(delta), currency)
 
     fun observeTotalsByCurrency(): Flow<Map<CurrencyCode, Money>> =
         observeBalances().map { totalsByCurrency(it) }

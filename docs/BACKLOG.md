@@ -59,3 +59,6 @@
   `TxnFilterSheetInstrumentedTest` (две гонки: экран сам выбирал засеянный счёт из-за настройки «Счёт при запуске» —
   тест теперь ставит режим «Первый в списке»; текст в поле порога иногда не вводился — ввод проверяется и повторяется).
   После правок 12 прогонов фильтр-теста и 4 полных `connectedCheck` подряд зелёные.
+  21.11.2026 на AVD `corriente` вновь воспроизвёлся сбой
+  `ShortcutRecreateInstrumentedTest.leavingTheEntryOpenedFromTheWidgetClosesTheApp`. Метод `ActivityScenario.launch`
+  завершился по таймауту в состоянии `PRE_ON_CREATE`. Сбой повторился и на исходной ревизии плана `62631e5`.

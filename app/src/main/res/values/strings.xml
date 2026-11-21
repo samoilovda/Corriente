@@ -141,6 +141,7 @@
     <string name="accounts_archive">В архив</string>
     <string name="accounts_delete">Удалить</string>
     <string name="accounts_archived">Архив</string>
+    <string name="accounts_projected_balance">После будущих операций — %1$s</string>
     <string name="accounts_unarchive">Вернуть из архива</string>
     <string name="accounts_empty">Счетов пока нет. Добавьте первый по кнопке «+».</string>
     <string name="accounts_error_save">Не удалось сохранить счёт</string>

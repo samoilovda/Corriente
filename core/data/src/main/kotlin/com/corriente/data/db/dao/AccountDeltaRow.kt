@@ -11,3 +11,6 @@ data class AccountDeltaRow(
     @ColumnInfo(name = "currencyCode") val currencyCode: String,
     @ColumnInfo(name = "deltaMinor") val deltaMinor: Long,
 )
+
+/** Полная сумма движений и её часть по выбранный день включительно. */
+data class AccountDeltaThroughRow(val accountId: String, val deltaMinor: Long, val throughMinor: Long)

@@ -1,5 +1,10 @@
 package com.corriente.app.ui.accounts
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,6 +59,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,8 +70,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.corriente.app.R
 import com.corriente.app.corrienteContainer
@@ -102,6 +113,28 @@ fun AccountsScreen(
     val adjust by viewModel.adjust.collectAsState()
     val message by viewModel.messages.collectAsState()
     val snackbarState = rememberMessageSnackbarState(message, viewModel::consumeMessage)
+
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(context, lifecycle, viewModel) {
+        val dateChanges = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = viewModel.refreshToday()
+        }
+        val dateFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, dateChanges, dateFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        val onResume = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.refreshToday()
+        }
+        lifecycle.addObserver(onResume)
+        onDispose {
+            lifecycle.removeObserver(onResume)
+            context.unregisterReceiver(dateChanges)
+        }
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarState) },
@@ -148,6 +181,9 @@ fun AccountsScreen(
                         subtitle = accountSubtitle(row.account.kind, row.account.includeInTotal),
                         trailing = row.balance?.let { MoneyFormatter.format(it, group.currency) }.orEmpty(),
                         trailingNegative = row.balance?.isNegative == true,
+                        projection = row.projectedBalance?.let {
+                            stringResource(R.string.accounts_projected_balance, MoneyFormatter.format(it, group.currency))
+                        },
                         color = row.account.color,
                         icon = row.account.icon,
                         kind = row.account.kind,
@@ -273,6 +309,7 @@ private fun AccountListRow(
     subtitle: String,
     trailing: String,
     trailingNegative: Boolean,
+    projection: String?,
     color: Int,
     icon: String?,
     kind: AccountKind,
@@ -286,7 +323,7 @@ private fun AccountListRow(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 1.dp),
     ) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth()
                 // Долгое нажатие (или действие TalkBack) — «Корректировка баланса» без захода в редактор.
                 .combinedClickable(
@@ -295,36 +332,48 @@ private fun AccountListRow(
                     onLongClickLabel = stringResource(R.string.adjust_action),
                 )
                 .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Цветной бейдж счёта с иконкой (своя или по типу счёта) — не «пустой кружок», похожий на радиокнопку.
-            Box(
-                Modifier.size(40.dp).background(if (color != 0) Color(color) else MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp)),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                val tint = if (color != 0) Color.White else MaterialTheme.colorScheme.onSecondaryContainer
-                if (!icon.isNullOrBlank()) {
-                    com.corriente.app.ui.common.CategoryGlyph(icon, title, tint, size = 22.dp)
-                } else {
-                    Icon(kindIcon(kind), contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                // Цветной бейдж счёта с иконкой (своя или по типу счёта) — не «пустой кружок», похожий на радиокнопку.
+                Box(
+                    Modifier.size(40.dp).background(if (color != 0) Color(color) else MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val tint = if (color != 0) Color.White else MaterialTheme.colorScheme.onSecondaryContainer
+                    if (!icon.isNullOrBlank()) {
+                        com.corriente.app.ui.common.CategoryGlyph(icon, title, tint, size = 22.dp)
+                    } else {
+                        Icon(kindIcon(kind), contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                com.corriente.app.ui.common.MoneyText(
+                    trailing,
+                    com.corriente.app.ui.common.MoneyKind.BALANCE,
+                    isNegativeBalance = trailingNegative,
+                    style = MaterialTheme.typography.titleMedium,
+                    deemphasizeFraction = true,
+                )
+                // R3.2: график остатка счёта по дням — отдельный тап, не конфликтует с открытием
+                // редактора счёта по тапу на всю строку.
+                IconButton(onClick = onOpenBalanceChart) {
+                    Icon(Icons.Outlined.ShowChart, contentDescription = stringResource(R.string.account_balance_chart))
                 }
             }
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            com.corriente.app.ui.common.MoneyText(
-                trailing,
-                com.corriente.app.ui.common.MoneyKind.BALANCE,
-                isNegativeBalance = trailingNegative,
-                style = MaterialTheme.typography.titleMedium,
-                deemphasizeFraction = true,
-            )
-            // R3.2: график остатка счёта по дням — отдельный тап, не конфликтует с открытием
-            // редактора счёта по тапу на всю строку.
-            IconButton(onClick = onOpenBalanceChart) {
-                Icon(Icons.Outlined.ShowChart, contentDescription = stringResource(R.string.account_balance_chart))
+            if (projection != null) {
+                Text(
+                    projection,
+                    modifier = Modifier.padding(start = 52.dp, end = 12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -522,9 +571,16 @@ private fun EnumDropdown(
 private fun AdjustBalanceDialog(target: AdjustTarget, saving: Boolean, onDismiss: () -> Unit, onSave: (String) -> Boolean) {
     val currency = target.currency
     // Поле открывается с выделенным текущим остатком — набранное число заменяет его, а не вклеивается внутрь.
-    val initialText = remember(target.account.id) { openingBalanceText(target.balance.amount, currency) }
+    val initialText = openingBalanceText(target.balance.amount, currency)
+    var prefilledText by rememberSaveable(target.account.id) { mutableStateOf(initialText) }
     var field by rememberSaveable(target.account.id, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(initialText, TextRange(0, initialText.length)))
+    }
+    LaunchedEffect(initialText) {
+        if (prefilledText != initialText && field.text == prefilledText) {
+            field = TextFieldValue(initialText, TextRange(0, initialText.length))
+        }
+        prefilledText = initialText
     }
     val text = field.text
     val focus = remember { FocusRequester() }
