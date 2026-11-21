@@ -296,6 +296,7 @@
     <string name="report_export_csv">CSV</string>
     <string name="report_tab_categories">По категориям</string>
     <string name="report_tab_currencies">Все валюты</string>
+    <string name="report_open_currency_details">Открыть категории</string>
     <string name="report_currencies_expenses">Расходы</string>
     <string name="report_currencies_incomes">Доходы</string>
     <string name="report_currencies_none">Нет за этот период</string>

@@ -111,6 +111,7 @@ data class ReportUiState(
     val wholeCurrencyBudgetBar: BudgetBar? = null,
     /** Вкладка «Все валюты»: строка на каждую валюту, где за период были доходы или расходы. */
     val currencyTotals: List<CurrencyTotalsRow> = emptyList(),
+    val canReturnToCurrencySummary: Boolean = false,
 )
 
 internal fun withShares(
@@ -165,6 +166,8 @@ class ReportViewModel(
         val currency: String? = null,
         val drilldownCategoryId: String? = null,
         val drilldownActive: Boolean = false,
+        /** Снимок формы сводки для системного «Назад» после перехода по строке валюты. */
+        val currencySummary: Form? = null,
     )
 
     private val form = MutableStateFlow(today().let { Form(anchor = it, customStart = it.withDayOfMonth(1), customEnd = it) })
@@ -317,11 +320,31 @@ class ReportViewModel(
             categoryBudgetBars = categoryBudgetBars,
             wholeCurrencyBudgetBar = wholeCurrencyBudgetBar,
             currencyTotals = totalsByCurrency,
+            canReturnToCurrencySummary = f.currencySummary != null,
         )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReportUiState())
 
-    fun setView(view: ReportView) = form.update { it.copy(view = view, drilldownActive = false) }
+    fun setView(view: ReportView) = form.update {
+        it.copy(view = view, drilldownActive = false, currencySummary = null)
+    }
+
+    fun openCurrencyDetails(code: String, kind: ReportKind) = form.update {
+        if (it.view != ReportView.CURRENCIES) it else it.copy(
+            view = ReportView.CATEGORIES,
+            kind = kind,
+            currency = code,
+            drilldownActive = false,
+            currencySummary = it,
+        )
+    }
+
+    fun returnToCurrencySummary() = form.update {
+        when {
+            it.drilldownActive -> it.copy(drilldownActive = false)
+            else -> it.currencySummary ?: it
+        }
+    }
 
     fun setKind(kind: ReportKind) = form.update { it.copy(kind = kind, drilldownActive = false) }
 

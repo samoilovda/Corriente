@@ -1,5 +1,6 @@
 package com.corriente.app.ui.report
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -65,11 +68,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.corriente.app.R
 import com.corriente.app.corrienteContainer
+import com.corriente.app.ui.common.MoneyKind
 import com.corriente.data.usecase.ReportKind
 import java.time.Instant
 import java.time.ZoneOffset
@@ -96,6 +103,10 @@ fun ReportScreen(
     CategoryEditUndoEffect(snackbarState, categoryEditUndoViewModel(checkNotNull(LocalViewModelStoreOwner.current)))
     var rangePickerOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val currencyListState = rememberLazyListState()
+    BackHandler(enabled = state.canReturnToCurrencySummary && state.drilldown == null) {
+        viewModel.returnToCurrencySummary()
+    }
 
     // R3.3: экспорт текущего отчёта в CSV через SAF — тот же паттерн, что и экспорт бэкапа
     // на «Настройках» (ActivityResultContracts.CreateDocument), суммы — MoneyFormatter (I-25).
@@ -179,7 +190,7 @@ fun ReportScreen(
             }
 
             if (state.view == ReportView.CURRENCIES) {
-                CurrencyTotalsList(state.currencyTotals)
+                CurrencyTotalsList(state.currencyTotals, currencyListState, viewModel::openCurrencyDetails)
             } else {
             if (state.currencyCodes.size > 1) {
                 ScrollableChips {
@@ -393,7 +404,11 @@ fun ReportScreen(
  * валюте (I-8: без пересчёта и без общего итога).
  */
 @Composable
-private fun CurrencyTotalsList(rows: List<CurrencyTotalsRow>) {
+private fun CurrencyTotalsList(
+    rows: List<CurrencyTotalsRow>,
+    listState: LazyListState,
+    onOpenDetails: (String, ReportKind) -> Unit,
+) {
     if (rows.isEmpty()) {
         com.corriente.app.ui.common.EmptyState(
             icon = Icons.Outlined.PieChart,
@@ -404,19 +419,21 @@ private fun CurrencyTotalsList(rows: List<CurrencyTotalsRow>) {
     }
     val expenses = rows.filter { it.expenseCount > 0 }
     val incomes = rows.filter { it.incomeCount > 0 }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = listState) {
         item(key = "expenses") {
             CurrencyTotalsSection(
                 title = stringResource(R.string.report_currencies_expenses),
                 lines = expenses.map { Triple(it.currencyCode, it.expenseText, it.expenseCount) },
-                kind = com.corriente.app.ui.common.MoneyKind.EXPENSE,
+                kind = MoneyKind.EXPENSE,
+                onClick = { onOpenDetails(it, ReportKind.EXPENSE) },
             )
         }
         item(key = "incomes") {
             CurrencyTotalsSection(
                 title = stringResource(R.string.report_currencies_incomes),
                 lines = incomes.map { Triple(it.currencyCode, it.incomeText, it.incomeCount) },
-                kind = com.corriente.app.ui.common.MoneyKind.INCOME,
+                kind = MoneyKind.INCOME,
+                onClick = { onOpenDetails(it, ReportKind.INCOME) },
             )
         }
     }
@@ -427,8 +444,10 @@ private fun CurrencyTotalsList(rows: List<CurrencyTotalsRow>) {
 private fun CurrencyTotalsSection(
     title: String,
     lines: List<Triple<String, String, Int>>,
-    kind: com.corriente.app.ui.common.MoneyKind,
+    kind: MoneyKind,
+    onClick: (String) -> Unit,
 ) {
+    val openDetails = stringResource(R.string.report_open_currency_details)
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -438,7 +457,7 @@ private fun CurrencyTotalsSection(
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { heading() },
             )
             if (lines.isEmpty()) {
                 Text(
@@ -450,7 +469,8 @@ private fun CurrencyTotalsSection(
             }
             lines.forEach { (code, amountText, count) ->
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = openDetails) { onClick(code) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {

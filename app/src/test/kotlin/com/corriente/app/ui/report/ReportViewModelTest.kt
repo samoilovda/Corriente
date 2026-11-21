@@ -33,6 +33,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -347,4 +348,73 @@ class ReportViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf("USD"), model.uiState.value.currencyTotals.map { it.currencyCode })
     }
+
+    @Test
+    fun `each USD total opens its own categories and back restores the custom summary`() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        fakes.categoryDao.insert(CategoryEntity("salary", "Зарплата", CategoryKind.INCOME, color = 0))
+        val repo = repo(fakes)
+        val usd = CurrencyCode("USD")
+        val start = LocalDate.of(2026, 4, 28)
+        val end = LocalDate.of(2026, 5, 3)
+        repo.addExpense("accu", Money(Minor(2500), usd), "food", start)
+        repo.addIncome("accu", Money(Minor(7000), usd), "salary", end)
+        repo.addExpense("acc", Money(Minor(5000), rub), "food", end)
+        repo.addTransfer("accu", Money(Minor(1000), usd), "acc", Money(Minor(80000), rub), end)
+        repo.addAdjustment("accu", Money(Minor(-100), usd), end)
+        repo.addIncome("accu", Money(Minor(900), usd), "salary", end.plusDays(1))
+
+        val model = vm(fakes)
+        backgroundScope.observe(model)
+        model.setCustomRange(start, end)
+        model.setView(ReportView.CURRENCIES)
+        advanceUntilIdle()
+        val summary = model.uiState.value
+        val usdRow = summary.currencyTotals.single { it.currencyCode == "USD" }
+        assertEquals(setOf("RUB", "USD"), summary.currencyTotals.map { it.currencyCode }.toSet())
+        assertEquals(1, usdRow.incomeCount)
+        assertEquals(1, usdRow.expenseCount)
+
+        model.openCurrencyDetails("USD", ReportKind.INCOME)
+        advanceUntilIdle()
+        val incomes = model.uiState.value
+        assertEquals(ReportView.CATEGORIES, incomes.view)
+        assertEquals(ReportKind.INCOME, incomes.kind)
+        assertEquals("USD", incomes.selectedCurrency)
+        assertEquals(summary.periodLabel, incomes.periodLabel)
+        assertEquals(usdRow.incomeText, incomes.totalText)
+        assertEquals(usdRow.incomeText, incomes.rows.single().amountText)
+        assertEquals("salary", incomes.rows.single().categoryId)
+        assertTrue(incomes.canReturnToCurrencySummary)
+        model.openDrilldown("salary")
+        advanceUntilIdle()
+        assertEquals(end, model.uiState.value.drilldown?.txns?.single()?.date)
+        model.returnToCurrencySummary()
+        advanceUntilIdle()
+        assertEquals(ReportView.CATEGORIES, model.uiState.value.view)
+        assertNull(model.uiState.value.drilldown)
+
+        model.setPeriodMode(PeriodMode.YEAR)
+        model.returnToCurrencySummary()
+        advanceUntilIdle()
+        assertEquals(summary, model.uiState.value)
+
+        model.openCurrencyDetails("USD", ReportKind.EXPENSE)
+        advanceUntilIdle()
+        val expenses = model.uiState.value
+        assertEquals(ReportKind.EXPENSE, expenses.kind)
+        assertEquals("USD", expenses.selectedCurrency)
+        assertEquals(PeriodMode.CUSTOM, expenses.periodMode)
+        assertEquals(usdRow.expenseText, expenses.totalText)
+        assertEquals(usdRow.expenseText, expenses.rows.single().amountText)
+        assertEquals("food", expenses.rows.single().categoryId)
+
+        model.setView(ReportView.CATEGORIES)
+        advanceUntilIdle()
+        assertFalse(model.uiState.value.canReturnToCurrencySummary)
+        model.returnToCurrencySummary()
+        advanceUntilIdle()
+        assertEquals(ReportView.CATEGORIES, model.uiState.value.view)
+    }
+
 }
