@@ -83,6 +83,7 @@ class TxnEntryViewModelTest {
         pinned: com.corriente.data.quickentry.PinnedEntries = com.corriente.data.quickentry.InMemoryPinnedEntries(),
         favourites: com.corriente.data.quickentry.FavouriteCategories = com.corriente.data.quickentry.InMemoryFavouriteCategories(),
         lastAccount: LastAccountStore = LastAccountStore.None,
+        localToday: () -> LocalDate = { today },
     ): TxnEntryViewModel = TxnEntryViewModel(
         txns = TxnRepository(fakes.txnDao, fakes.accountDao),
         accounts = AccountRepository(fakes.accountDao),
@@ -90,7 +91,7 @@ class TxnEntryViewModelTest {
         currencies = CurrencyRepository(fakes.currencyDao),
         editingTxnId = editingTxnId,
         initialKind = initialKind,
-        today = { today },
+        today = localToday,
         initialCategoryId = initialCategoryId,
         initialAccountId = initialAccountId,
         repeatTxnId = repeatTxnId,
@@ -625,6 +626,34 @@ class TxnEntryViewModelTest {
         assertTrue(model.finished.value)
         assertNull(fakes.txnDao.rows.value.single().categoryId)
         assertNull(model.takeCategoryEdit())
+    }
+
+    @Test
+    fun `yesterday uses the local date at the time of selection and leaves the draft intact`() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        var localDay = LocalDate.of(2025, 12, 31)
+        val model = vm(fakes, localToday = { localDay })
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+        model.selectAccount("acc-clp")
+        advanceUntilIdle()
+        model.pressDigit('4')
+        model.pressOp(com.corriente.money.CalcOp.PLUS)
+        model.pressDigit('2')
+        model.setNote("заметка")
+        advanceUntilIdle()
+        val draft = model.uiState.value
+
+        localDay = LocalDate.of(2026, 1, 1)
+        model.selectYesterday()
+        advanceUntilIdle()
+        assertEquals(draft.copy(date = LocalDate.of(2025, 12, 31)), model.uiState.value)
+
+        localDay = LocalDate.of(2028, 3, 1)
+        model.selectYesterday()
+        advanceUntilIdle()
+        assertEquals(draft.copy(date = LocalDate.of(2028, 2, 29)), model.uiState.value)
+        assertTrue(fakes.txnDao.rows.value.isEmpty())
     }
 
     // U06: «есть изменения» — относительно исходной формы, а не «нажимал ли что-то».

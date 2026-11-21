@@ -588,6 +588,8 @@ class TxnEntryViewModel(
 
     fun selectDate(date: LocalDate) = form.update { it.copy(date = date) }
 
+    fun selectYesterday() = selectDate(today().minusDays(1))
+
     fun setNote(note: String) = form.update { it.copy(note = note) }
 
     /**

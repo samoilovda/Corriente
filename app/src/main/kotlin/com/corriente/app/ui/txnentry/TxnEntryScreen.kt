@@ -565,7 +565,13 @@ fun TxnEntryScreen(
                     datePickerOpen = false
                 }) { Text(stringResource(R.string.save)) }
             },
-            dismissButton = { TextButton(onClick = { datePickerOpen = false }) { Text(stringResource(R.string.cancel)) } },
+            dismissButton = {
+                TextButton(onClick = {
+                    viewModel.selectYesterday()
+                    datePickerOpen = false
+                }) { Text(stringResource(R.string.date_yesterday)) }
+                TextButton(onClick = { datePickerOpen = false }) { Text(stringResource(R.string.cancel)) }
+            },
         ) { DatePicker(state = pickerState) }
     }
 }

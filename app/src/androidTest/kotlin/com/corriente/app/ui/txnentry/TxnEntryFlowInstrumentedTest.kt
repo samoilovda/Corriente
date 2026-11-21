@@ -1,6 +1,10 @@
 package com.corriente.app.ui.txnentry
 
+import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performScrollToNode
@@ -16,6 +20,7 @@ import com.corriente.app.R
 import com.corriente.app.clearMutableTables
 import com.corriente.app.navigation.NavLayout
 import com.corriente.app.navigation.navLayoutFor
+import com.corriente.app.ui.common.formatDayHeader
 import com.corriente.data.db.entity.AccountEntity
 import com.corriente.data.db.entity.AccountKind
 import com.corriente.data.db.entity.CategoryEntity
@@ -30,6 +35,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.time.LocalDate
+import java.time.ZoneOffset
 
 /**
  * R5.1: сценарий целиком — FAB «Записать расход» → выбор категории → ввод суммы по клавиатуре
@@ -128,6 +134,49 @@ class TxnEntryFlowInstrumentedTest {
         }
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Обед-тест"))
         composeRule.onAllNodesWithText("Еда-тест").onFirst().assertExists()
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Test
+    fun yesterdayClosesTheCalendarAndLeavesTheAmountReadyToSave() {
+        val activity = composeRule.activity
+        val dateButton = activity.getString(R.string.txn_entry_date)
+        val yesterdayLabel = activity.getString(R.string.date_yesterday)
+        val todayLabel = activity.getString(R.string.date_today)
+        composeRule.onNodeWithContentDescription(activity.getString(R.string.txn_add_expense)).performClick()
+        composeRule.onNodeWithText("4").performClick()
+        composeRule.onNodeWithText("2").performClick()
+
+        composeRule.onNodeWithContentDescription(dateButton).performClick()
+        composeRule.onNode(hasText(yesterdayLabel) and hasAnyAncestor(isDialog())).performClick()
+        composeRule.onNode(isDialog()).assertDoesNotExist()
+        composeRule.onNodeWithText(yesterdayLabel).assertExists()
+        composeRule.onNodeWithText("42").assertExists()
+        org.junit.Assert.assertFalse(runBlocking { container().database.txnDao().observeAnyExist().first() })
+
+        // После «Вчера» календарь открывается в месяце выбранной даты. Обычный выбор остаётся доступным.
+        val today = LocalDate.now()
+        val yesterday = today.minusDays(1)
+        val otherDate = yesterday.withDayOfMonth(if (yesterday.dayOfMonth == 15) 16 else 15)
+        composeRule.onNodeWithContentDescription(dateButton).performClick()
+        val locale = activity.resources.configuration.locales[0]
+        val description = checkNotNull(DatePickerDefaults.dateFormatter().formatDate(
+            otherDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(), locale, forContentDescription = true,
+        ))
+        composeRule.onNode(hasText(description, substring = true) and hasAnyAncestor(isDialog())).performClick()
+        composeRule.onNode(hasText(activity.getString(R.string.save)) and hasAnyAncestor(isDialog())).performClick()
+        composeRule.onNode(isDialog()).assertDoesNotExist()
+        val dateLabel = formatDayHeader(otherDate, today, locale, todayLabel, yesterdayLabel)
+        composeRule.onNodeWithText(dateLabel).assertExists()
+        composeRule.onNodeWithText("42").assertExists()
+        composeRule.onNodeWithText(activity.getString(R.string.txn_entry_add_expense)).performClick()
+        composeRule.waitUntil(10_000) {
+            runBlocking {
+                container().database.txnDao().observeAll().first().singleOrNull()?.let {
+                    it.date == otherDate.toString() && it.amountMinor == 4200L
+                } ?: false
+            }
+        }
     }
 
     private fun container() = (composeRule.activity.applicationContext as CorrienteApplication).container
