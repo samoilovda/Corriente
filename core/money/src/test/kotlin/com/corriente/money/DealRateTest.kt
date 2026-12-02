@@ -52,6 +52,21 @@ class DealRateTest {
         assertEquals(Minor(8_695_00), back)
     }
 
+    @Test
+    fun `обратный расчёт округляет половину минорной единицы вверх`() {
+        val kwd = Currency(CurrencyCode("KWD"), minorUnits = 3, displayScale = 3, symbol = "KWD")
+        val rate = BigDecimal("2000")
+        assertEquals(Minor(1), DealRate.applyRateInverse(money("1", jpy), jpy, rate, kwd))
+        assertEquals(Minor(2), DealRate.applyRateInverse(money("3", jpy), jpy, rate, kwd))
+        assertEquals(Minor(1), DealRate.applyRateInverse(money("2", jpy), jpy, rate, kwd))
+    }
+
+    @Test
+    fun `обратный расчёт не округляет промежуточное частное до половины иены`() {
+        val rate = requireNotNull(DealRate.parseRate("2.0000000001"))
+        assertEquals(Minor(0), DealRate.applyRateInverse(money("1", usd), usd, rate, jpy))
+    }
+
     // A2.6: переполнение бросает, а не оборачивается (BigDecimal.toLong() молча отбрасывал старшие биты).
     @Test
     fun `applyRate throws on overflow instead of wrapping`() {

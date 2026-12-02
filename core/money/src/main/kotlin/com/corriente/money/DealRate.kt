@@ -17,9 +17,6 @@ object DealRate {
     /** Точность внутреннего представления курса — 20 значащих цифр (A2.14: мелкие курсы вроде 1e-7 не схлопываются в 0). */
     private val RATE_PRECISION = MathContext(20, RoundingMode.HALF_UP)
 
-    /** Точность обратных пересчётов сумм по курсу — знаков после запятой (сумма потом округляется один раз, I-4). */
-    private const val RATE_SCALE = 10
-
     private fun Minor.toMajor(currency: Currency): BigDecimal =
         BigDecimal(raw).movePointLeft(currency.minorUnits)
 
@@ -72,7 +69,7 @@ object DealRate {
     fun applyRateInverse(to: Money, toCurrency: Currency, rate: BigDecimal, fromCurrency: Currency): Minor {
         require(to.currency == toCurrency.code) { "DealRate.applyRateInverse: currency mismatch" }
         if (rate.signum() == 0) return Minor(0)
-        val fromMajor = to.amount.toMajor(toCurrency).divide(rate, RATE_SCALE, RoundingMode.HALF_UP)
+        val fromMajor = to.amount.toMajor(toCurrency).divide(rate, fromCurrency.minorUnits, RoundingMode.HALF_UP)
         return fromMajor.movePointRight(fromCurrency.minorUnits).toMinorExact()
     }
 

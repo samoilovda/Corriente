@@ -47,6 +47,29 @@ class CurrencyTotalsTest {
     }
 
     @Test
+    fun `обе границы периода входят в итоги по валютам`() {
+        val jpy = CurrencyCode("JPY")
+        val totals = currencyTotals(
+            listOf(
+                income("old", 999, rub, march.start.minusDays(1)),
+                income("first", 120, rub, march.start),
+                income("last", 80, rub, march.endInclusive),
+                expense("yen-first", 120, jpy, march.start),
+                expense("yen-last", 80, jpy, march.endInclusive),
+                expense("next", 999, jpy, march.endInclusive.plusDays(1)),
+            ),
+            march,
+        )
+        assertEquals(
+            listOf(
+                CurrencyTotals(jpy, Money.zero(jpy), money(200, jpy), 0, 2),
+                CurrencyTotals(rub, money(200, rub), Money.zero(rub), 2, 0),
+            ),
+            totals,
+        )
+    }
+
+    @Test
     fun `переводы, корректировки и операции вне периода не входят`() {
         val totals = currencyTotals(
             listOf(

@@ -7,6 +7,7 @@ import com.corriente.data.repository.AccountRepository
 import com.corriente.data.repository.BudgetRepository
 import com.corriente.data.repository.TxnRepository
 import com.corriente.data.sync.FileSyncFolder
+import com.corriente.data.sync.Hlc
 import com.corriente.data.sync.SyncEngine
 import com.corriente.money.CurrencyCode
 import com.corriente.money.Minor
@@ -14,6 +15,7 @@ import com.corriente.money.Money
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -92,6 +94,72 @@ class DesktopSyncTest {
         listOf(phone, laptop).forEach { db ->
             assertTrue(BackupRepository.validate(BackupRepository(db).buildPayload()).isEmpty())
             db.close()
+        }
+    }
+
+    @Test
+    fun `при равных часах id устройства выбирает весь перевод, более позднее удаление выигрывает`() = runBlocking {
+        val folder = FileSyncFolder(tmp.newFolder("sync-transfer"))
+        val phone = DesktopDatabase.inMemory()
+        val laptop = DesktopDatabase.inMemory()
+        try {
+            var phoneTime = 1_780_000_000_000L
+            var laptopTime = phoneTime
+            val phoneEngine = SyncEngine(phone, folder) { phoneTime }
+            val laptopEngine = SyncEngine(laptop, folder) { laptopTime }
+            val phoneTxns = TxnRepository(phone.txnDao(), phone.accountDao())
+            val laptopTxns = TxnRepository(laptop.txnDao(), laptop.accountDao())
+            val usd = CurrencyCode("USD")
+            val accounts = AccountRepository(phone.accountDao())
+            val cash = accounts.create("Наличные", rub, AccountKind.CASH, Money.zero(rub), 0)
+            val card = accounts.create("Карта", usd, AccountKind.CARD, Money.zero(usd), 0)
+            val day = LocalDate.of(2026, 10, 11)
+            val id = phoneTxns.addTransfer(cash.id, Money(Minor(8_000), rub), card.id, Money(Minor(100), usd), day).id
+            phoneEngine.enable("phone", primary = true, baseline = true)
+            phoneEngine.sync()
+            laptopEngine.enable("laptop", primary = false, baseline = false)
+            laptopEngine.sync()
+
+            phoneTime += 1_000
+            laptopTime = phoneTime
+            val phoneEdit = phoneTxns.updateTransfer(
+                id, cash.id, Money(Minor(16_000), rub), card.id, Money(Minor(200), usd), day, "Телефон",
+            )
+            val laptopEdit = laptopTxns.updateTransfer(
+                id, cash.id, Money(Minor(24_000), rub), card.id, Money(Minor(300), usd), day, "Ноутбук",
+            )
+            val phoneId = requireNotNull(phoneEngine.deviceId())
+            val laptopId = requireNotNull(laptopEngine.deviceId())
+            val winner = if (phoneId > laptopId) phoneEdit else laptopEdit
+            val winningVersion = Hlc(phoneTime, 0, maxOf(phoneId, laptopId)).encode()
+
+            phoneEngine.sync()
+            laptopEngine.sync()
+            phoneEngine.sync()
+            assertEquals(winner, phoneTxns.getById(id))
+            assertEquals(winner, laptopTxns.getById(id))
+            assertEquals(winningVersion, phone.syncDao().meta("txn", id)?.hlc)
+            assertEquals(winningVersion, laptop.syncDao().meta("txn", id)?.hlc)
+
+            phoneTime += 1_000
+            laptopTime = phoneTime + 1_000
+            phoneTxns.updateTransfer(
+                id, cash.id, Money(Minor(32_000), rub), card.id, Money(Minor(400), usd), day, "Устаревшая правка",
+            )
+            laptopTxns.deleteById(id)
+            laptopEngine.sync()
+            phoneEngine.sync()
+            laptopEngine.sync()
+
+            assertNull(phoneTxns.getById(id))
+            assertNull(laptopTxns.getById(id))
+            val tombstone = requireNotNull(laptop.syncDao().meta("txn", id))
+            assertTrue(tombstone.deleted)
+            assertEquals(Hlc(laptopTime, 0, laptopId).encode(), tombstone.hlc)
+            assertEquals(tombstone, phone.syncDao().meta("txn", id))
+        } finally {
+            laptop.close()
+            phone.close()
         }
     }
 }

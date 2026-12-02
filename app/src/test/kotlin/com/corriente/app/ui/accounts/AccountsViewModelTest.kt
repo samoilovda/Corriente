@@ -31,7 +31,10 @@ import org.junit.Before
 import org.junit.Test
 import kotlinx.coroutines.flow.first
 import com.corriente.data.model.Txn
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AccountsViewModelTest {
@@ -453,6 +456,56 @@ class AccountsViewModelTest {
         assertNull(vm.adjust.value?.upcoming)
         assertEquals(Money(Minor(102_00), usd), groupTotal(usd))
         assertNull(row("card").projectedBalance)
+    }
+
+    @Test
+    fun `местная полночь включает обе стороны перевода и датирует корректировку`() = runTest(dispatcher) {
+        val midnight = Instant.parse("2026-01-31T19:00:00Z")
+        var instant = midnight.minusSeconds(1)
+        var zone: ZoneId = ZoneId.of("Asia/Tashkent")
+        val transferDate = LocalDate.of(2026, 2, 1)
+        val (vm, dao, _) = build { instant.atZone(zone).toLocalDate() }
+        val usd = CurrencyCode("USD")
+        dao.insert(AccountEntity("cash", "Наличные", "RUB", AccountKind.CASH, 10_000, 0))
+        dao.insert(AccountEntity("card", "Карта", "USD", AccountKind.CARD, 1_000, 0))
+        txnRepository.addTransfer("cash", Money(Minor(12_000), rub.code), "card", Money(Minor(500), usd), transferDate)
+        backgroundScope.observe(vm)
+        backgroundScope.launch { vm.adjust.collect {} }
+        advanceUntilIdle()
+
+        fun row(id: String) = activeRows(vm).single { it.account.id == id }
+        assertEquals(transferDate.minusDays(1), vm.uiState.value.balanceDate)
+        assertEquals(Money(Minor(10_000), rub.code), row("cash").balance)
+        assertEquals(Money(Minor(-2_000), rub.code), row("cash").projectedBalance)
+        assertEquals(Money(Minor(1_000), usd), row("card").balance)
+        assertEquals(Money(Minor(1_500), usd), row("card").projectedBalance)
+
+        instant = midnight
+        vm.refreshToday()
+        advanceUntilIdle()
+        assertEquals(transferDate, vm.uiState.value.balanceDate)
+        assertEquals(Money(Minor(-2_000), rub.code), row("cash").balance)
+        assertEquals(Money(Minor(1_500), usd), row("card").balance)
+        assertNull(row("cash").projectedBalance)
+        assertNull(row("card").projectedBalance)
+
+        vm.startAdjust("cash")
+        advanceUntilIdle()
+        assertTrue(vm.saveAdjust("-10.50"))
+        advanceUntilIdle()
+        val adjustment = txnRepository.observeAll().first().filterIsInstance<Txn.Adjustment>().single()
+        assertEquals(transferDate, adjustment.date)
+        assertEquals(Money(Minor(950), rub.code), adjustment.delta)
+        assertEquals(Money(Minor(-1_050), rub.code), row("cash").balance)
+
+        zone = ZoneOffset.UTC
+        vm.refreshToday()
+        advanceUntilIdle()
+        assertEquals(transferDate.minusDays(1), vm.uiState.value.balanceDate)
+        assertEquals(Money(Minor(10_000), rub.code), row("cash").balance)
+        assertEquals(Money(Minor(-1_050), rub.code), row("cash").projectedBalance)
+        assertEquals(Money(Minor(1_000), usd), row("card").balance)
+        assertEquals(Money(Minor(1_500), usd), row("card").projectedBalance)
     }
 
     @Test

@@ -443,6 +443,38 @@ class TransactionsViewModelTest {
         assertEquals(com.corriente.app.R.string.file_saved, vm.messages.value?.resId)
     }
 
+    @Test
+    fun `CSV по валюте получателя сохраняет обе суммы перевода и знак корректировки`() = runTest(dispatcher) {
+        val accountDao = FakeAccountDao()
+        accountDao.insert(AccountEntity("cash", "Наличные", "RUB", AccountKind.CASH, 0, 0))
+        accountDao.insert(AccountEntity("card", "Карта", "USD", AccountKind.CARD, 0, 0))
+        val txns = TxnRepository(FakeTxnDao(), accountDao)
+        txns.addIncome("cash", Money(Minor(7_00), rub), null, d1, "Доход")
+        txns.addTransfer("cash", Money(Minor(345_67), rub), "card", Money(Minor(4_56), usd), d1, "Обмен")
+        txns.addAdjustment("card", Money(Minor(-1_23), usd), d2, "Сверка")
+        val vm = TransactionsViewModel(
+            txns, AccountRepository(accountDao), CategoryRepository(FakeCategoryDao()),
+            CurrencyRepository(FakeCurrencyDao(listOf(
+                CurrencyEntity("RUB", 2, 2, "₽", true, 0),
+                CurrencyEntity("USD", 2, 2, "$", true, 1),
+            ))),
+            today = { d2 }, adjustmentLabel = "Корректировка",
+        )
+        backgroundScope.observe(vm)
+        advanceUntilIdle()
+        vm.setCurrencyFilter("USD")
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "Date,Account,Category,Note,Amount,Amount (number),Currency",
+                "2026-03-11,Карта,Корректировка,Сверка,-1.23\u00A0$,-1.23,USD",
+                "2026-03-10,Наличные → Карта,Наличные → Карта,Обмен,345.67\u00A0₽ → 4.56\u00A0$,-345.67,RUB",
+            ),
+            vm.exportCsv().trimEnd().lines(),
+        )
+    }
+
     // A2.7: операция «на следующую неделю» видна в списке сверху (раньше верхняя граница была «завтра»).
     @Test
     fun `a transaction dated a week ahead is listed on top`() = runTest(dispatcher) {

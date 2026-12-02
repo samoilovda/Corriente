@@ -130,6 +130,36 @@ class TransferEntryViewModelTest {
     }
 
     @Test
+    fun `ручная правка полученной суммы сохраняет обе стороны перевода с разной точностью`() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        fakes.currencyDao.insertAll(listOf(CurrencyEntity("JPY", 0, 0, "¥", true, 2)))
+        fakes.accountDao.insert(AccountEntity("yen", "Иены", "JPY", AccountKind.CASH, 0, 0))
+        val model = vm(fakes)
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+        model.selectFrom("usd1")
+        model.selectTo("yen")
+        advanceUntilIdle()
+
+        model.setFromAmount("1.25")
+        model.setRate("100.4")
+        advanceUntilIdle()
+        assertEquals("126", model.uiState.value.toAmountText)
+
+        model.setToAmount("124")
+        advanceUntilIdle()
+        assertTrue(model.save())
+        advanceUntilIdle()
+        val row = fakes.txnDao.rows.value.single()
+        assertEquals("usd1", row.accountId)
+        assertEquals("USD", row.currencyCode)
+        assertEquals(125L, row.amountMinor)
+        assertEquals("yen", row.toAccountId)
+        assertEquals("JPY", row.toCurrencyCode)
+        assertEquals(124L, row.toAmountMinor)
+    }
+
+    @Test
     fun `a negative or zero manual rate is ignored instead of crashing the received amount`() = runTest(dispatcher) {
         val fakes = Fakes().apply { seed() }
         val model = vm(fakes)
