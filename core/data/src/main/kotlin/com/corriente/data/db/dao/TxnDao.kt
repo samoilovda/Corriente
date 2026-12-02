@@ -90,15 +90,34 @@ abstract class TxnDao {
      * минус, доход/перевод-приёмник — плюс; всё в самом SQL. Знак валюты счёта единствен (I-15),
      * поэтому `GROUP BY account_id, currency_code` даёт одну строку на счёт.
      */
-    @Query("SELECT account_id AS accountId, currency_code AS currencyCode, SUM(delta) AS deltaMinor " + ACCOUNT_MOVEMENTS)
+    @Query(
+        "SELECT account_id AS accountId, currency_code AS currencyCode, SUM(delta) AS deltaMinor " +
+            ACCOUNT_MOVEMENTS + " GROUP BY account_id, currency_code",
+    )
     abstract fun observeAccountDeltas(): Flow<List<AccountDeltaRow>>
 
     /** Остаток на дату и с учётом будущих записей строятся из одного снимка движений. */
     @Query(
         "SELECT account_id AS accountId, SUM(delta) AS deltaMinor, " +
-            "SUM(CASE WHEN date <= :through THEN delta ELSE 0 END) AS throughMinor " + ACCOUNT_MOVEMENTS,
+            "SUM(CASE WHEN date <= :through THEN delta ELSE 0 END) AS throughMinor " +
+            ACCOUNT_MOVEMENTS + " GROUP BY account_id, currency_code",
     )
     abstract fun observeAccountDeltasThrough(through: String): Flow<List<AccountDeltaThroughRow>>
+
+    @Query(
+        "SELECT COALESCE(SUM(delta), 0) " + ACCOUNT_MOVEMENTS +
+            " WHERE account_id = :accountId AND currency_code = :currencyCode AND date <= :through",
+    )
+    protected abstract suspend fun getAccountDeltaThrough(accountId: String, currencyCode: String, through: String): Long
+
+    /** Чтение движений, проверка остатка и запись корректировки идут в одной транзакции. */
+    @Transaction
+    open suspend fun applyBalanceAdjustment(
+        accountId: String,
+        currencyCode: String,
+        through: String,
+        apply: suspend (Long) -> Boolean,
+    ): Boolean = apply(getAccountDeltaThrough(accountId, currencyCode, through))
 
     @Query("SELECT * FROM txn WHERE id = :id")
     abstract suspend fun getById(id: String): TxnEntity?
@@ -165,5 +184,4 @@ private const val ACCOUNT_MOVEMENTS = """
         SELECT to_account_id AS account_id, to_currency_code AS currency_code, date, to_amount_minor AS delta
         FROM txn WHERE kind = 'TRANSFER'
     )
-    GROUP BY account_id, currency_code
 """

@@ -227,6 +227,10 @@
     <string name="txn_entry_edit">Редактировать операцию</string>
     <string name="txn_entry_delete">Удалить</string>
     <string name="txn_entry_error_save">Не удалось сохранить операцию</string>
+    <string name="txn_entry_conflict_title">Операция изменилась</string>
+    <string name="txn_entry_conflict_body">Загрузите актуальную версию, чтобы продолжить. Изменения в форме будут сброшены.</string>
+    <string name="txn_entry_reload">Загрузить заново</string>
+    <string name="txn_entry_error_reload">Не удалось загрузить актуальную операцию</string>
     <string name="txn_entry_error_delete">Не удалось удалить операцию</string>
     <string name="txn_entry_error_restore">Не удалось восстановить операцию</string>
 
@@ -607,5 +611,6 @@
     <string name="adjust_no_difference">Остаток совпадает</string>
     <string name="adjust_note">Разница сохранится отдельной записью. Это не доход и не расход: в категории, отчёты и бюджеты она не попадёт.</string>
     <string name="adjust_error_save">Не удалось записать корректировку</string>
+    <string name="adjust_balance_changed">Расчётный остаток изменился. Проверьте сумму и подтвердите ещё раз.</string>
     <string name="adjust_row_title">Корректировка баланса</string>
 </resources>

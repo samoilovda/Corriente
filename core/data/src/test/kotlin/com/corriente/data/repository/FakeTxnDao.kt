@@ -73,6 +73,10 @@ class FakeTxnDao : TxnDao() {
         }
     }
 
+    override suspend fun getAccountDeltaThrough(accountId: String, currencyCode: String, through: String): Long =
+        accountDeltas(rows.value.filter { it.date <= through })
+            .firstOrNull { it.accountId == accountId && it.currencyCode == currencyCode }?.deltaMinor ?: 0L
+
     private fun accountDeltas(list: List<TxnEntity>): List<AccountDeltaRow> {
         val acc = HashMap<Pair<String, String>, Long>()
         list.forEach { t ->

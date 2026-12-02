@@ -238,11 +238,13 @@ fun AccountsScreen(
 
     adjust?.let { target ->
         val writing by viewModel.writing.collectAsState()
+        val balanceChanged by viewModel.adjustBalanceChanged.collectAsState()
         AdjustBalanceDialog(
             target = target,
             saving = AccountsViewModel.WRITE_ADJUST in writing,
+            balanceChanged = balanceChanged,
             onDismiss = viewModel::closeAdjust,
-            onSave = viewModel::saveAdjust,
+            onSave = { text -> viewModel.saveAdjust(text, target) },
         )
     }
 
@@ -568,7 +570,13 @@ private fun EnumDropdown(
  * отдельной записью — не доход и не расход, мимо категорий, отчётов и бюджетов.
  */
 @Composable
-private fun AdjustBalanceDialog(target: AdjustTarget, saving: Boolean, onDismiss: () -> Unit, onSave: (String) -> Boolean) {
+private fun AdjustBalanceDialog(
+    target: AdjustTarget,
+    saving: Boolean,
+    balanceChanged: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Boolean,
+) {
     val currency = target.currency
     // Поле открывается с выделенным текущим остатком — набранное число заменяет его, а не вклеивается внутрь.
     val initialText = openingBalanceText(target.balance.amount, currency)
@@ -585,7 +593,7 @@ private fun AdjustBalanceDialog(target: AdjustTarget, saving: Boolean, onDismiss
     val text = field.text
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    val actual = remember(text) { text.takeIf { hasAmountDigits(it) }?.let { openingBalanceMinor(it, currency) } }
+    val actual = remember(text, currency) { text.takeIf { hasAmountDigits(it) }?.let { openingBalanceMinor(it, currency) } }
     val signToggle = stringResource(R.string.adjust_sign_toggle)
     val delta = actual?.let { Money(it, currency.code) - target.balance } // I-3: через Money
     AlertDialog(
@@ -597,6 +605,9 @@ private fun AdjustBalanceDialog(target: AdjustTarget, saving: Boolean, onDismiss
                     stringResource(R.string.adjust_body, target.account.name, MoneyFormatter.format(target.balance, currency)),
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                if (balanceChanged) {
+                    Text(stringResource(R.string.adjust_balance_changed), color = MaterialTheme.colorScheme.error)
+                }
                 OutlinedTextField(
                     value = field,
                     onValueChange = { field = it },
@@ -647,7 +658,10 @@ private fun AdjustBalanceDialog(target: AdjustTarget, saving: Boolean, onDismiss
             }
         },
         confirmButton = {
-            TextButton(enabled = !saving && actual != null && delta?.amount?.raw != 0L, onClick = { onSave(text) }) {
+            TextButton(
+                enabled = !saving && actual != null && (balanceChanged || delta?.amount?.raw != 0L),
+                onClick = { onSave(text) },
+            ) {
                 Text(stringResource(R.string.save))
             }
         },

@@ -212,7 +212,8 @@ class ReportViewModel(
                 }
             }
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
-        val selected = f.currency?.takeIf { it in currencyCodes } ?: currencyCodes.firstOrNull()
+        val selected = f.currency?.takeIf { f.currencySummary != null || it in currencyCodes }
+            ?: currencyCodes.firstOrNull()
         val currency = selected?.let { byCode[it] } ?: selected?.let { fallbackCurrency(it) }
 
         val report = if (selected == null) emptyList() else
@@ -310,7 +311,7 @@ class ReportViewModel(
             kind = f.kind,
             periodMode = f.mode,
             periodLabel = periodLabel(f.mode, range),
-            currencyCodes = currencyCodes,
+            currencyCodes = if (selected != null && selected !in currencyCodes) currencyCodes + selected else currencyCodes,
             selectedCurrency = selected,
             rows = rows,
             totalText = total,

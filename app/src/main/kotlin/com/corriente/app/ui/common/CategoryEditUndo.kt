@@ -31,7 +31,10 @@ data class CategoryEdit(
 }
 
 /** Принадлежит экрану, из которого открыли форму. */
-class CategoryEditUndoViewModel(private val txns: TxnRepository) : WritingViewModel() {
+class CategoryEditUndoViewModel(
+    private val txns: TxnRepository,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+) : WritingViewModel() {
     private val _pending = MutableStateFlow<CategoryEdit?>(null)
     val pending = _pending.asStateFlow()
 
@@ -41,13 +44,19 @@ class CategoryEditUndoViewModel(private val txns: TxnRepository) : WritingViewMo
 
     fun finish(edit: CategoryEdit, undo: Boolean) {
         if (!_pending.compareAndSet(edit, null) || !undo) return
-        if (edit.remainingMs(System.currentTimeMillis()) == 0L) {
+        if (edit.remainingMs(nowMs()) == 0L) {
             postMessage(R.string.txn_category_undo_unavailable)
             return
         }
         launchWrite(onError = { uiMessage(R.string.txn_category_undo_unavailable) }) {
             if (!txns.undoEntryEdit(edit.change)) postMessage(R.string.txn_category_undo_unavailable)
         }
+    }
+
+    internal suspend fun present(edit: CategoryEdit, show: suspend () -> SnackbarResult) {
+        val remaining = edit.remainingMs(nowMs())
+        val result = if (remaining > 0L) withTimeoutOrNull(remaining) { show() } else null
+        finish(edit, undo = result == SnackbarResult.ActionPerformed)
     }
 }
 
@@ -71,14 +80,8 @@ fun CategoryEditUndoEffect(host: SnackbarHostState, model: CategoryEditUndoViewM
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             model.pending.collectLatest { edit ->
                 if (edit == null) return@collectLatest
-                val remaining = edit.remainingMs(System.currentTimeMillis())
-                try {
-                    val result = if (remaining > 0L) withTimeoutOrNull(remaining) {
-                        host.showSnackbar(text, label, duration = SnackbarDuration.Indefinite)
-                    } else null
-                    model.finish(edit, undo = result == SnackbarResult.ActionPerformed)
-                } finally {
-                    model.finish(edit, undo = false)
+                model.present(edit) {
+                    host.showSnackbar(text, label, duration = SnackbarDuration.Indefinite)
                 }
             }
         }

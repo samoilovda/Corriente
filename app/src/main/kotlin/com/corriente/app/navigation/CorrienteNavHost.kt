@@ -405,7 +405,7 @@ fun CorrienteNavHost(widgetEntry: EntryKind? = null, deepLinkIntent: Intent? = n
                 TxnEntryScreen(
                     onDone = { navController.popBackStack() },
                     editingTxnId = entry.arguments?.getString("txnId"),
-                    onCategoryEdited = { undo?.offer(it) },
+                    categoryUndo = undo,
                 )
             }
             composable(

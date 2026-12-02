@@ -7,6 +7,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.corriente.app.R
 import com.corriente.app.ui.common.CategoryEdit
+import com.corriente.app.ui.common.CategoryEditUndoViewModel
 import com.corriente.app.ui.common.WritingViewModel
 import com.corriente.app.ui.common.uiMessage
 import com.corriente.data.db.entity.CategoryKind
@@ -14,6 +15,7 @@ import com.corriente.data.db.entity.TxnKind
 import com.corriente.data.model.Account
 import com.corriente.data.model.Category
 import com.corriente.data.model.Txn
+import com.corriente.data.model.toEntity
 import com.corriente.data.quickentry.FREQUENT_ENTRIES_WINDOW_DAYS
 import com.corriente.data.quickentry.FREQUENT_ENTRY_SUGGESTIONS_LIMIT
 import com.corriente.data.quickentry.FrequentEntry
@@ -165,6 +167,14 @@ private fun entryKindToCategoryKind(kind: EntryKind): CategoryKind = when (kind)
     EntryKind.INCOME -> CategoryKind.INCOME
 }
 
+/** Снимок исходной строки в типах, которые сохраняет SavedStateHandle. */
+private fun Txn.entrySnapshot(): ArrayList<String?> = toEntity().run {
+    arrayListOf(
+        id, kind.name, date, createdAt.toString(), updatedAt.toString(), accountId,
+        amountMinor.toString(), currencyCode, categoryId, note, importBatchId, importHash,
+    )
+}
+
 class TxnEntryViewModel(
     private val txns: TxnRepository,
     private val accounts: AccountRepository,
@@ -190,6 +200,7 @@ class TxnEntryViewModel(
     private val favouriteCategories: FavouriteCategories = InMemoryFavouriteCategories(),
     /** Счёт (а с ним и валюта) последней записанной операции: новая форма открывается с ним. */
     private val lastAccount: LastAccountStore = LastAccountStore.None,
+    private val categoryUndo: CategoryEditUndoViewModel? = null,
 ) : WritingViewModel() {
 
     private data class Form(
@@ -221,6 +232,7 @@ class TxnEntryViewModel(
         const val NOTE = "txn_entry.note"
         /** U06: отпечаток исходной формы — «есть изменения» переживает и пересоздание процесса. */
         const val INITIAL = "txn_entry.initial"
+        const val ENTRY_SNAPSHOT = "txn_entry.entry_snapshot"
     }
 
     /** U06: всё, что вводит пользователь; служебные флаги (saving, calcOverflow) не в счёт. */
@@ -247,9 +259,7 @@ class TxnEntryViewModel(
     private val _finished = MutableStateFlow(false)
     val finished: StateFlow<Boolean> = _finished
 
-    private var savedCategoryEdit: CategoryEdit? = null
-
-    fun takeCategoryEdit(): CategoryEdit? = savedCategoryEdit.also { savedCategoryEdit = null }
+    private var openedTxn: Txn? = null
 
     /**
      * R5.3: операция, только что удалённая с этого экрана и ещё не подтверждённая
@@ -271,50 +281,33 @@ class TxnEntryViewModel(
             // из БД при редактировании — и только ПОТОМ включаем зеркалирование формы в
             // SavedStateHandle. Иначе первая (пустая) эмиссия `form` затирала бы сохранённое
             // состояние раньше, чем `restoreFormFromSavedState` успевает его прочитать.
+            val restored = savedStateHandle.get<String>(SavedKeys.KIND) != null
             when {
-                savedStateHandle.get<String>(SavedKeys.KIND) != null -> {
+                restored -> {
+                    editingTxnId?.let { txns.getById(it) }?.let { existing ->
+                        val snapshot = savedStateHandle.get<ArrayList<String?>>(SavedKeys.ENTRY_SNAPSHOT)
+                        val matches = if (snapshot != null) {
+                            existing.entrySnapshot() == snapshot
+                        } else {
+                            // У старого черновика сохранился только отпечаток исходных полей.
+                            val initial = savedStateHandle.get<String>(SavedKeys.INITIAL)
+                            initial != null && prefillEntry(existing)?.fingerprint() == initial
+                        }
+                        if (matches) rememberOpenedTxn(existing)
+                    }
                     form.value = restoreFormFromSavedState()
                 }
                 repeatTxnId != null && editingTxnId == null -> {
-                    val source = txns.getById(repeatTxnId)
-                    val prefill = when (source) {
-                        is Txn.Expense -> Quad(EntryKind.EXPENSE, source.accountId, source.amount, source.categoryId)
-                        is Txn.Income -> Quad(EntryKind.INCOME, source.accountId, source.amount, source.categoryId)
-                        is Txn.Transfer, is Txn.Adjustment, null -> null // перевод и поправку баланса так не повторяют
-                    }
-                    if (source != null && prefill != null) {
-                        val (kind, accountId, amount, categoryId) = prefill
-                        val currency = currencies.getByCode(amount.currency)
-                            ?: Currency(amount.currency, minorUnits = 2, displayScale = 2, symbol = amount.currency.code)
-                        form.value = Form(
-                            kind = kind,
-                            amount = AmountInput.fromMinor(amount.amount, currency),
-                            selectedAccountId = accountId,
-                            selectedCategoryId = categoryId,
-                            date = today(),
-                            note = source.note.orEmpty(),
-                        )
+                    txns.getById(repeatTxnId)?.let { prefillEntry(it) }?.let {
+                        form.value = it.copy(date = today())
                     }
                 }
                 editingTxnId != null -> {
-                    val existing = txns.getById(editingTxnId)
-                    val quad = when (existing) {
-                        is Txn.Expense -> Quad(EntryKind.EXPENSE, existing.accountId, existing.amount, existing.categoryId)
-                        is Txn.Income -> Quad(EntryKind.INCOME, existing.accountId, existing.amount, existing.categoryId)
-                        is Txn.Transfer, is Txn.Adjustment, null -> null // переводы и поправки здесь не редактируются
-                    }
-                    if (existing != null && quad != null) {
-                        val (kind, accountId, amount, categoryId) = quad
-                        val currency = currencies.getByCode(amount.currency)
-                            ?: Currency(amount.currency, minorUnits = 2, displayScale = 2, symbol = amount.currency.code)
-                        form.value = Form(
-                            kind = kind,
-                            amount = AmountInput.fromMinor(amount.amount, currency),
-                            selectedAccountId = accountId,
-                            selectedCategoryId = categoryId,
-                            date = existing.date,
-                            note = existing.note.orEmpty(),
-                        )
+                    txns.getById(editingTxnId)?.let { existing ->
+                        prefillEntry(existing)?.let {
+                            rememberOpenedTxn(existing)
+                            form.value = it
+                        }
                     }
                 }
             }
@@ -323,7 +316,7 @@ class TxnEntryViewModel(
             // производном uiState) фиксируем в самой форме — иначе счёт по умолчанию не
             // попадёт в SavedStateHandle и потеряется вместе с процессом. При редактировании
             // счёт уже задан из операции.
-            if (editingTxnId == null && savedStateHandle.get<String>(SavedKeys.KIND) == null) {
+            if (editingTxnId == null && !restored) {
                 val presetAccount = initialAccountId?.let { id -> accounts.observeActive().first().firstOrNull { it.id == id } }
                 form.update {
                     it.copy(
@@ -341,13 +334,37 @@ class TxnEntryViewModel(
 
             // U06: исходное состояние — после всех автоподстановок, до первого действия пользователя.
             val initial = savedStateHandle.get<String>(SavedKeys.INITIAL) ?: form.value.fingerprint()
-            savedStateHandle[SavedKeys.INITIAL] = initial
+            // Восстановленный черновик без исходного отпечатка не может заменить им снимок операции.
+            if (!restored || editingTxnId == null) savedStateHandle[SavedKeys.INITIAL] = initial
             initialFingerprint.value = initial
 
             // R5.4: каждое изменение формы зеркалится в SavedStateHandle — переживает и
             // сворачивание с пересозданием процесса, и обычный поворот экрана.
             form.collect(::persistForm)
         }
+    }
+
+    private fun rememberOpenedTxn(txn: Txn) {
+        openedTxn = txn
+        savedStateHandle[SavedKeys.ENTRY_SNAPSHOT] = txn.entrySnapshot()
+    }
+
+    private suspend fun prefillEntry(txn: Txn): Form? {
+        val (kind, accountId, amount, categoryId) = when (txn) {
+            is Txn.Expense -> Quad(EntryKind.EXPENSE, txn.accountId, txn.amount, txn.categoryId)
+            is Txn.Income -> Quad(EntryKind.INCOME, txn.accountId, txn.amount, txn.categoryId)
+            is Txn.Transfer, is Txn.Adjustment -> return null
+        }
+        val currency = currencies.getByCode(amount.currency)
+            ?: Currency(amount.currency, minorUnits = 2, displayScale = 2, symbol = amount.currency.code)
+        return Form(
+            kind = kind,
+            amount = AmountInput.fromMinor(amount.amount, currency),
+            selectedAccountId = accountId,
+            selectedCategoryId = categoryId,
+            date = txn.date,
+            note = txn.note.orEmpty(),
+        )
     }
 
     /**
@@ -609,7 +626,7 @@ class TxnEntryViewModel(
 
     /** Перетаскивание в панели категорий: новый порядок показанных категорий одного вида (хранится в БД, синхронизируется). */
     fun reorderCategories(orderedIds: List<String>) {
-        viewModelScope.launch { categories.reorder(orderedIds) }
+        launchWrite(onError = { uiMessage(R.string.categories_error_save) }) { categories.reorder(orderedIds) }
     }
 
     /**
@@ -633,16 +650,15 @@ class TxnEntryViewModel(
         val accountId = state.selectedAccountId ?: return false
         val money = Money(state.resolvedMinor()!!, currency.code)
         val note = state.note.trim().ifBlank { null }
-        // U02: флаг ставится атомарно на самой форме — uiState выводится асинхронно, и второй тап
-        // (или конкурирующий callback) до его пересчёта видел бы ещё saving = false.
-        var claimed = false
-        form.update {
-            claimed = !it.saving
-            if (claimed) it.copy(saving = true) else it
-        }
-        if (!claimed) return false
+        if (!claimFormWrite()) return false
         launchWrite(
-            onError = { form.update { f -> f.copy(saving = false) }; uiMessage(R.string.txn_entry_error_save) },
+            onError = { error ->
+                form.update { it.copy(saving = false) }
+                uiMessage(
+                    if (error is TxnRepository.EntryChangedException) R.string.txn_entry_conflict_title
+                    else R.string.txn_entry_error_save,
+                )
+            },
             onSuccess = {
                 if (editingTxnId == null) lastAccount.set(accountId)
                 _finished.value = true
@@ -650,11 +666,10 @@ class TxnEntryViewModel(
         ) {
             if (editingTxnId != null) {
                 val kind = if (state.kind == EntryKind.INCOME) TxnKind.INCOME else TxnKind.EXPENSE
+                val expected = openedTxn ?: throw TxnRepository.EntryChangedException()
+                val change = txns.updateEntryWithUndo(expected, accountId, money, categoryId, state.date, note, kind)
                 if (quickCategoryEdit) {
-                    val change = txns.updateEntryWithUndo(editingTxnId, accountId, money, categoryId, state.date, note, kind)
-                    savedCategoryEdit = CategoryEdit(change)
-                } else {
-                    txns.updateEntry(editingTxnId, accountId, money, categoryId, state.date, note, kind)
+                    categoryUndo?.offer(CategoryEdit(change))
                 }
             } else {
                 when (state.kind) {
@@ -669,6 +684,35 @@ class TxnEntryViewModel(
             }
         }
         return true
+    }
+
+    internal fun reloadEditing() {
+        val id = editingTxnId ?: return
+        if (!claimFormWrite()) return
+        launchWrite(onError = {
+            form.update { it.copy(saving = false) }
+            uiMessage(R.string.txn_entry_error_reload)
+        }) {
+            val current = requireNotNull(txns.getById(id))
+            val fresh = requireNotNull(prefillEntry(current))
+            val fingerprint = fresh.fingerprint()
+            rememberOpenedTxn(current)
+            persistForm(fresh)
+            savedStateHandle[SavedKeys.INITIAL] = fingerprint
+            initialFingerprint.value = fingerprint
+            form.value = fresh
+            consumeMessage()
+        }
+    }
+
+    private fun claimFormWrite(): Boolean {
+        // U02: флаг ставится на самой форме, пока асинхронный uiState ещё не успел обновиться.
+        var claimed = false
+        form.update {
+            claimed = !it.saving
+            if (claimed) it.copy(saving = true) else it
+        }
+        return claimed
     }
 
     /**
@@ -722,6 +766,8 @@ class TxnEntryViewModel(
             pinnedEntries: PinnedEntries = InMemoryPinnedEntries(),
             favouriteCategories: FavouriteCategories = InMemoryFavouriteCategories(),
             lastAccount: LastAccountStore = LastAccountStore.None,
+            categoryUndo: CategoryEditUndoViewModel? = null,
+            savedStateHandle: SavedStateHandle? = null,
         ) = viewModelFactory {
             initializer {
                 // R5.4: createSavedStateHandle() — расширение на CreationExtras, доступное здесь
@@ -731,10 +777,11 @@ class TxnEntryViewModel(
                     txns, accounts, categories, currencies, editingTxnId, initialKind,
                     initialCategoryId = initialCategoryId, initialAccountId = initialAccountId,
                     repeatTxnId = repeatTxnId,
-                    savedStateHandle = createSavedStateHandle(),
+                    savedStateHandle = savedStateHandle ?: createSavedStateHandle(),
                     pinnedEntries = pinnedEntries,
                     favouriteCategories = favouriteCategories,
                     lastAccount = lastAccount,
+                    categoryUndo = categoryUndo,
                 )
             }
         }

@@ -11,6 +11,7 @@ import com.corriente.data.db.entity.TxnKind
 import com.corriente.data.model.Txn
 import com.corriente.data.model.toDomain
 import com.corriente.data.model.toEntity
+import com.corriente.money.Minor
 import com.corriente.money.Money
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -174,6 +175,19 @@ class TxnRepository(
         return txn
     }
 
+    /** Сверяет остаток из диалога с БД и доводит его до [actual], если пользователь видел актуальную сумму. */
+    suspend fun adjustBalanceIfUnchanged(accountId: String, expected: Money, actual: Money, date: LocalDate): Boolean =
+        txnDao.applyBalanceAdjustment(accountId, expected.currency.code, date.toString()) { deltaMinor ->
+            val account = accountDao.getById(accountId) ?: return@applyBalanceAdjustment false
+            if (account.isArchived || account.currencyCode != expected.currency.code) return@applyBalanceAdjustment false
+            val current = Money(Minor(account.openingBalanceMinor), expected.currency) +
+                Money(Minor(deltaMinor), expected.currency)
+            if (current != expected) return@applyBalanceAdjustment false
+            val delta = actual - current
+            if (delta.amount.raw != 0L) addAdjustment(accountId, delta, date)
+            true
+        }
+
     /**
      * Перевод между счетами, в том числе между валютами (T2.1). [fromAmount]/[toAmount] —
      * единственный источник истины; неявный курс сделки = toAmount / fromAmount, вычисляется
@@ -242,6 +256,8 @@ class TxnRepository(
         val txnId: String get() = after.id
     }
 
+    class EntryChangedException : IllegalStateException("Transaction changed while editing")
+
     /**
      * Правка расхода/дохода (T1.6): сумма, категория, дата, заметка, счёт. Валюта суммы обязана
      * совпадать с валютой нового счёта (I-15) — при смене счёта на другую валюту вызывающий
@@ -256,7 +272,7 @@ class TxnRepository(
         note: String?,
         /** Расход ⇄ доход: «записал не тем видом» исправляется правкой. null — вид не меняется. */
         kind: TxnKind? = null,
-    ): Txn = editEntry(id, accountId, amount, categoryId, date, note, kind, keepUndo = false).after.toDomain()
+    ): Txn = editEntry(id, accountId, amount, categoryId, date, note, kind).after.toDomain()
 
     suspend fun updateEntryWithUndo(
         id: String,
@@ -266,7 +282,18 @@ class TxnRepository(
         date: LocalDate,
         note: String?,
         kind: TxnKind,
-    ): EntryEdit = editEntry(id, accountId, amount, categoryId, date, note, kind, keepUndo = true)
+    ): EntryEdit = editEntry(id, accountId, amount, categoryId, date, note, kind)
+
+    /** Записывает правки, только если операция совпадает со снимком, с которого открыли форму. */
+    suspend fun updateEntryWithUndo(
+        expected: Txn,
+        accountId: String,
+        amount: Money,
+        categoryId: String?,
+        date: LocalDate,
+        note: String?,
+        kind: TxnKind,
+    ): EntryEdit = editEntry(expected.id, accountId, amount, categoryId, date, note, kind, expected = expected)
 
     private suspend fun editEntry(
         id: String,
@@ -276,9 +303,9 @@ class TxnRepository(
         date: LocalDate,
         note: String?,
         kind: TxnKind?,
-        keepUndo: Boolean,
+        expected: Txn? = null,
     ): EntryEdit {
-        val existing = requireNotNull(txnDao.getById(id)) { "Transaction $id not found" }
+        val existing = expected?.toEntity() ?: requireNotNull(txnDao.getById(id)) { "Transaction $id not found" }
         require(existing.kind == TxnKind.EXPENSE || existing.kind == TxnKind.INCOME) { "Only expense/income are editable here" }
         require(kind == null || kind == TxnKind.EXPENSE || kind == TxnKind.INCOME) { "Entry kind must be expense or income" }
         val newKind = kind ?: existing.kind
@@ -294,13 +321,8 @@ class TxnRepository(
         )
         // Вид категории проверяем только если её меняют: старые операции с «чужой» категорией (до A2.5) можно править.
         val categoryChanged = existing.categoryId != categoryId || newKind != existing.kind
-        if (keepUndo) {
-            val replaced = txnDao.updateIfUnchanged(existing, updated) { validate(updated, checkCategoryKind = categoryChanged) }
-            check(replaced) { "Transaction changed while editing" }
-        } else {
-            validate(updated, checkCategoryKind = categoryChanged)
-            txnDao.update(updated)
-        }
+        val replaced = txnDao.updateIfUnchanged(existing, updated) { validate(updated, checkCategoryKind = categoryChanged) }
+        if (!replaced) throw EntryChangedException()
         return EntryEdit(existing, updated)
     }
 

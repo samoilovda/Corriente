@@ -417,4 +417,29 @@ class ReportViewModelTest {
         assertEquals(ReportView.CATEGORIES, model.uiState.value.view)
     }
 
+    @Test
+    fun currencyDetailsKeepTheirCurrencyWhenTheLastOperationDisappears() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        val repo = repo(fakes)
+        val usd = repo.addExpense("accu", Money(Minor(2500), CurrencyCode("USD")), "food", today)
+        repo.addExpense("acc", Money(Minor(5000), rub), "food", today)
+        val model = vm(fakes)
+        backgroundScope.observe(model)
+        model.setView(ReportView.CURRENCIES)
+        model.openCurrencyDetails("USD", ReportKind.EXPENSE)
+        advanceUntilIdle()
+        assertEquals("USD", model.uiState.value.rows.single().currencyCode)
+
+        repo.delete(usd)
+        advanceUntilIdle()
+
+        val details = model.uiState.value
+        assertEquals("USD", details.selectedCurrency)
+        assertTrue("USD" in details.currencyCodes)
+        assertTrue(details.rows.isEmpty())
+        assertNull(details.totalText)
+        model.returnToCurrencySummary()
+        advanceUntilIdle()
+        assertEquals(listOf("RUB"), model.uiState.value.currencyTotals.map { it.currencyCode })
+    }
 }

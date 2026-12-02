@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.geometry.Offset
@@ -149,7 +150,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.corriente.app.R
-import com.corriente.app.ui.common.CategoryEdit
+import com.corriente.app.ui.common.CategoryEditUndoViewModel
 import com.corriente.app.ui.common.CategoryGlyph
 import com.corriente.app.corrienteContainer
 import com.corriente.app.ui.common.rememberMessageSnackbarState
@@ -170,7 +171,7 @@ fun TxnEntryScreen(
     initialCategoryId: String? = null,
     initialAccountId: String? = null,
     repeatTxnId: String? = null,
-    onCategoryEdited: (CategoryEdit) -> Unit = {},
+    categoryUndo: CategoryEditUndoViewModel? = null,
     viewModel: TxnEntryViewModel = viewModel(
         factory = with(corrienteContainer()) {
             TxnEntryViewModel.factory(
@@ -179,6 +180,7 @@ fun TxnEntryScreen(
                 pinnedEntries = UiPrefs.pinnedEntries(LocalContext.current),
                 favouriteCategories = UiPrefs.favouriteCategories(LocalContext.current),
                 lastAccount = UiPrefs.lastAccount(LocalContext.current),
+                categoryUndo = categoryUndo,
             )
         },
     ),
@@ -187,7 +189,8 @@ fun TxnEntryScreen(
     val finished by viewModel.finished.collectAsState()
     val message by viewModel.messages.collectAsState()
     val pendingUndo by viewModel.pendingUndo.collectAsState()
-    val snackbarState = rememberMessageSnackbarState(message, viewModel::consumeMessage)
+    val editConflict = message?.resId == R.string.txn_entry_conflict_title
+    val snackbarState = rememberMessageSnackbarState(message.takeUnless { editConflict }, viewModel::consumeMessage)
     var datePickerOpen by remember { mutableStateOf(false) }
     var categoriesOpen by rememberSaveable { mutableStateOf(false) }
     var discardDialogOpen by remember { mutableStateOf(false) }
@@ -195,11 +198,27 @@ fun TxnEntryScreen(
     val context = LocalContext.current
     val leftHanded by remember(context) { UiPrefs.leftHanded(context) }.collectAsState()
 
-    LaunchedEffect(finished) {
-        if (finished) {
-            viewModel.takeCategoryEdit()?.let(onCategoryEdited)
-            onDone()
-        }
+    if (editConflict) {
+        AlertDialog(
+            onDismissRequest = { if (!state.saving) viewModel.consumeMessage() },
+            title = { Text(stringResource(R.string.txn_entry_conflict_title)) },
+            text = { Text(stringResource(R.string.txn_entry_conflict_body)) },
+            confirmButton = {
+                TextButton(onClick = viewModel::reloadEditing, enabled = !state.saving) {
+                    Text(stringResource(R.string.txn_entry_reload))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::consumeMessage, enabled = !state.saving) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.finished.first { it }
+        onDone()
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {

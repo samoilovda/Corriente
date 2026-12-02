@@ -43,8 +43,6 @@ fun amountTextIsPositive(text: String): Boolean {
  * База для ViewModel, которые пишут в репозитории (F0.2). Любая запись идёт через [launchWrite]:
  * необработанное исключение репозитория раньше доходило до обработчика по умолчанию и убивало
  * процесс — теперь оно превращается в [messages] для снекбара, а форма остаётся на экране.
- *
- * Никаких generic-обвязок (BUILD_PLAN.md §0 правило 4): три члена и один метод.
  */
 abstract class WritingViewModel(
     /** Контекст для файлового ввода-вывода (A2.1); в тестах подменяется тестовым диспетчером. */
@@ -111,6 +109,7 @@ abstract class WritingViewModel(
             }
             if (!claimed) return false
         }
+        _activeWrites.update { it + 1 }
         viewModelScope.launch {
             try {
                 block()
@@ -122,7 +121,7 @@ abstract class WritingViewModel(
             } finally {
                 if (key != null) _writing.update { it - key }
             }
-        }
+        }.invokeOnCompletion { _activeWrites.update { it - 1 } }
         return true
     }
 
@@ -130,6 +129,10 @@ abstract class WritingViewModel(
 
     /** W14: ключи записей, которые сейчас идут ([launchWrite] с `key`) — экран выключает по ним кнопку. */
     val writing: StateFlow<Set<String>> = _writing
+
+    private val _activeWrites = MutableStateFlow(0)
+    /** Число записей, включая вызовы без ключа, для очистки хранилища формы. */
+    internal val activeWrites: StateFlow<Int> = _activeWrites
 }
 
 /**

@@ -224,6 +224,8 @@ class AccountsViewModel(
     }
 
     private val adjustAccountId = MutableStateFlow<String?>(null)
+    private val _adjustBalanceChanged = MutableStateFlow(false)
+    val adjustBalanceChanged: StateFlow<Boolean> = _adjustBalanceChanged
     val adjust: StateFlow<AdjustTarget?> = combine(adjustAccountId, uiState) { id, state ->
         val day = state.balanceDate ?: return@combine null
         val row = id?.let(state::activeRow) ?: return@combine null
@@ -232,11 +234,15 @@ class AccountsViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     fun startAdjust(accountId: String) {
-        if (uiState.value.activeRow(accountId) != null) adjustAccountId.value = accountId
+        if (uiState.value.activeRow(accountId) != null) {
+            _adjustBalanceChanged.value = false
+            adjustAccountId.value = accountId
+        }
     }
 
     fun closeAdjust() {
         adjustAccountId.value = null
+        _adjustBalanceChanged.value = false
     }
 
     /**
@@ -244,8 +250,9 @@ class AccountsViewModel(
      * долг). Разница с расчётным остатком сохраняется как отдельная запись, не доход и не расход.
      * @return false, если число не разобрано или запись уже идёт; совпадающий остаток просто закрывает диалог.
      */
-    fun saveAdjust(actualText: String): Boolean {
-        val target = adjust.value ?: return false
+    fun saveAdjust(actualText: String): Boolean = adjust.value?.let { saveAdjust(actualText, it) } ?: false
+
+    internal fun saveAdjust(actualText: String, target: AdjustTarget): Boolean {
         if (target.account.id != adjustAccountId.value) return false
         val repo = txns ?: return false
         if (!hasAmountDigits(actualText)) return false
@@ -253,19 +260,16 @@ class AccountsViewModel(
             refreshToday()
             return false
         }
-        val actual = openingBalanceMinor(actualText, target.currency)
-        val delta = (Money(actual, target.currency.code) - target.balance).amount.raw // I-3: через Money
-        if (delta == 0L) {
-            closeAdjust()
-            return true
-        }
+        val actual = Money(openingBalanceMinor(actualText, target.currency), target.currency.code)
         // W3: повторный тап до конца записи не пишет вторую поправку от того же остатка.
         return launchWrite(
             onError = { uiMessage(R.string.adjust_error_save) },
-            onSuccess = ::closeAdjust,
             key = WRITE_ADJUST,
         ) {
-            repo.addAdjustment(target.account.id, Money(Minor(delta), target.currency.code), target.date)
+            val saved = repo.adjustBalanceIfUnchanged(target.account.id, target.balance, actual, target.date)
+            if (adjustAccountId.value == target.account.id) {
+                if (saved) closeAdjust() else _adjustBalanceChanged.value = true
+            }
         }
     }
 

@@ -227,6 +227,10 @@
     <string name="txn_entry_edit">Edit transaction</string>
     <string name="txn_entry_delete">Delete</string>
     <string name="txn_entry_error_save">Could not save the transaction</string>
+    <string name="txn_entry_conflict_title">Transaction changed</string>
+    <string name="txn_entry_conflict_body">Reload the current version to continue. Changes in this form will be discarded.</string>
+    <string name="txn_entry_reload">Reload</string>
+    <string name="txn_entry_error_reload">Could not load the current transaction</string>
     <string name="txn_entry_error_delete">Could not delete the transaction</string>
     <string name="txn_entry_error_restore">Could not restore the transaction</string>
 
@@ -597,5 +601,6 @@
     <string name="adjust_no_difference">Balance matches</string>
     <string name="adjust_note">The difference is saved as a separate entry. It is neither income nor expense: it stays out of categories, reports and budgets.</string>
     <string name="adjust_error_save">Couldn’t save the adjustment</string>
+    <string name="adjust_balance_changed">The calculated balance changed. Check the amount and confirm again.</string>
     <string name="adjust_row_title">Balance adjustment</string>
 </resources>

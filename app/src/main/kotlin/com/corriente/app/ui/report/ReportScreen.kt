@@ -192,7 +192,7 @@ fun ReportScreen(
             if (state.view == ReportView.CURRENCIES) {
                 CurrencyTotalsList(state.currencyTotals, currencyListState, viewModel::openCurrencyDetails)
             } else {
-            if (state.currencyCodes.size > 1) {
+            if (state.canReturnToCurrencySummary || state.currencyCodes.size > 1) {
                 ScrollableChips {
                     state.currencyCodes.forEach { code ->
                         FilterChip(

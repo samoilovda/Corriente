@@ -348,6 +348,33 @@ class AccountsViewModelTest {
     }
 
     @Test
+    fun adjustmentRejectsBalanceChangedBeforeTheWrite() = runTest(dispatcher) {
+        val day = LocalDate.of(2026, 12, 2)
+        val (vm, dao, _) = build { day }
+        dao.insert(AccountEntity("cash", "Наличные", "RUB", AccountKind.CASH, 100_000, 0))
+        backgroundScope.observe(vm)
+        backgroundScope.launch { vm.adjust.collect {} }
+        advanceUntilIdle()
+        vm.startAdjust("cash")
+        advanceUntilIdle()
+        assertEquals(100_000L, vm.adjust.value?.balance?.amount?.raw)
+
+        assertTrue(vm.saveAdjust("850"))
+        // Синхронизация успела записать расход, а корутина корректировки ещё не запустилась.
+        txnRepository.addExpense("cash", Money(Minor(10_000), rub.code), null, day)
+        advanceUntilIdle()
+
+        assertTrue(txnRepository.observeAll().first().none { it is Txn.Adjustment })
+        assertEquals(90_000L, vm.adjust.value?.balance?.amount?.raw)
+        assertTrue(vm.adjustBalanceChanged.value)
+
+        assertTrue(vm.saveAdjust("850"))
+        advanceUntilIdle()
+        assertEquals(85_000L, activeRows(vm).single().balance?.amount?.raw)
+        assertNull(vm.adjust.value)
+    }
+
+    @Test
     fun `balance adjustment to the same balance writes nothing`() = runTest(dispatcher) {
         val (vm, _, _) = build()
         backgroundScope.observe(vm)

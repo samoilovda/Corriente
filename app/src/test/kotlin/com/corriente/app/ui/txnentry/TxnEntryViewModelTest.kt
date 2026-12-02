@@ -1,6 +1,13 @@
 package com.corriente.app.ui.txnentry
 
+import androidx.compose.material3.SnackbarResult
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.corriente.app.R
+import com.corriente.app.navigation.PaneFormStore
 import com.corriente.app.ui.accounts.FakeAccountDao
 import com.corriente.app.ui.common.CategoryEditUndoViewModel
 import com.corriente.app.ui.common.JustSaved
@@ -17,9 +24,16 @@ import com.corriente.data.repository.AccountRepository
 import com.corriente.data.repository.CategoryRepository
 import com.corriente.data.repository.CurrencyRepository
 import com.corriente.data.repository.TxnRepository
+import com.corriente.money.CurrencyCode
+import com.corriente.money.Minor
+import com.corriente.money.Money
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -84,6 +98,7 @@ class TxnEntryViewModelTest {
         favourites: com.corriente.data.quickentry.FavouriteCategories = com.corriente.data.quickentry.InMemoryFavouriteCategories(),
         lastAccount: LastAccountStore = LastAccountStore.None,
         localToday: () -> LocalDate = { today },
+        categoryUndo: CategoryEditUndoViewModel? = null,
     ): TxnEntryViewModel = TxnEntryViewModel(
         txns = TxnRepository(fakes.txnDao, fakes.accountDao),
         accounts = AccountRepository(fakes.accountDao),
@@ -99,6 +114,7 @@ class TxnEntryViewModelTest {
         pinnedEntries = pinned,
         favouriteCategories = favourites,
         lastAccount = lastAccount,
+        categoryUndo = categoryUndo,
     )
 
     private fun CoroutineScope.observe(model: TxnEntryViewModel) {
@@ -480,7 +496,8 @@ class TxnEntryViewModelTest {
     @Test
     fun `category tap with an amount saves at once with that category`() = runTest(dispatcher) {
         val fakes = Fakes().apply { seed() }
-        val model = vm(fakes)
+        val undo = CategoryEditUndoViewModel(TxnRepository(fakes.txnDao, fakes.accountDao))
+        val model = vm(fakes, categoryUndo = undo)
         backgroundScope.observe(model)
         advanceUntilIdle()
         model.pressDigit('4'); model.pressDigit('2')
@@ -495,7 +512,7 @@ class TxnEntryViewModelTest {
         assertTrue(model.finished.value)
         assertEquals(row.id, JustSaved.pending.value?.txnId)
         JustSaved.pending.value = null
-        assertNull(model.takeCategoryEdit())
+        assertNull(undo.pending.value)
     }
 
     @Test
@@ -517,12 +534,14 @@ class TxnEntryViewModelTest {
     fun `changing the category of an existing expense saves it without pressing save`() = runTest(dispatcher) {
         val fakes = Fakes().apply { seed() }
         fakes.categoryDao.insert(entityCategory("cat-taxi", "Такси", CategoryKind.EXPENSE))
-        TxnRepository(fakes.txnDao, fakes.accountDao).addExpense(
+        val repo = TxnRepository(fakes.txnDao, fakes.accountDao)
+        repo.addExpense(
             "acc-rub", com.corriente.money.Money(com.corriente.money.Minor(12_50), com.corriente.money.CurrencyCode("RUB")),
             "cat-food", today, "обед",
         )
         val id = fakes.txnDao.rows.value.single().id
-        val model = vm(fakes, editingTxnId = id)
+        val undo = CategoryEditUndoViewModel(repo)
+        val model = vm(fakes, editingTxnId = id, categoryUndo = undo)
         backgroundScope.observe(model)
         advanceUntilIdle()
 
@@ -532,7 +551,7 @@ class TxnEntryViewModelTest {
         advanceUntilIdle()
         assertFalse(model.finished.value)
         assertEquals(original, fakes.txnDao.rows.value.single())
-        assertNull(model.takeCategoryEdit())
+        assertNull(undo.pending.value)
 
         repeat(5) { model.pressBackspace() }
         model.pressDigit('3')
@@ -548,12 +567,8 @@ class TxnEntryViewModelTest {
         assertEquals("дорога", row.note)
         assertEquals(today.minusDays(1).toString(), row.date)
         assertTrue(model.finished.value)
-        val edit = checkNotNull(model.takeCategoryEdit())
+        val edit = checkNotNull(undo.pending.value)
         assertEquals(id, edit.change.txnId)
-        assertNull(model.takeCategoryEdit())
-
-        val undo = CategoryEditUndoViewModel(TxnRepository(fakes.txnDao, fakes.accountDao))
-        undo.offer(edit)
         undo.finish(edit, undo = true)
         undo.finish(edit, undo = true)
         advanceUntilIdle()
@@ -565,6 +580,215 @@ class TxnEntryViewModelTest {
     }
 
     @Test
+    fun quickCategoryEditRejectsAChangeSinceTheFormWasOpened() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        val repo = TxnRepository(fakes.txnDao, fakes.accountDao)
+        val original = repo.addExpense("acc-rub", Money(Minor(10_000), CurrencyCode("RUB")), "cat-food", today)
+        val handle = SavedStateHandle()
+        val undo = CategoryEditUndoViewModel(repo)
+        val model = vm(fakes, editingTxnId = original.id, savedStateHandle = handle, categoryUndo = undo)
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+
+        // Две версии могут иметь одинаковое время изменения. Сравниваем саму строку.
+        val synced = fakes.txnDao.rows.value.single().copy(amountMinor = 12_000)
+        fakes.txnDao.update(synced)
+        val restoredHandle = SavedStateHandle(handle.keys().associateWith { handle.get<Any>(it) })
+        val restored = vm(fakes, editingTxnId = original.id, savedStateHandle = restoredHandle, categoryUndo = undo)
+        backgroundScope.observe(restored)
+        advanceUntilIdle()
+
+        for (entry in listOf(model, restored)) {
+            assertTrue(entry.selectCategoryAndSave(null))
+            advanceUntilIdle()
+            assertEquals(synced, fakes.txnDao.rows.value.single())
+            assertFalse(entry.finished.value)
+            assertNull(undo.pending.value)
+            assertEquals(R.string.txn_entry_conflict_title, entry.messages.value?.resId)
+        }
+    }
+
+    @Test
+    fun explicitSaveCannotOverwriteSyncAfterCategoryConflict() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        val repo = TxnRepository(fakes.txnDao, fakes.accountDao)
+        val original = repo.addExpense("acc-rub", Money(Minor(10_000), CurrencyCode("RUB")), "cat-food", today)
+        val model = vm(fakes, editingTxnId = original.id)
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+
+        val synced = fakes.txnDao.rows.value.single().copy(amountMinor = 15_000, note = "синхронизация")
+        fakes.txnDao.update(synced)
+        assertTrue(model.selectCategoryAndSave(null))
+        advanceUntilIdle()
+        assertEquals(synced, fakes.txnDao.rows.value.single())
+
+        model.consumeMessage()
+        assertTrue(model.save())
+        advanceUntilIdle()
+        assertEquals(synced, fakes.txnDao.rows.value.single())
+        assertFalse(model.finished.value)
+        assertEquals(R.string.txn_entry_conflict_title, model.messages.value?.resId)
+
+        model.reloadEditing()
+        advanceUntilIdle()
+        assertNull(model.messages.value)
+        assertFalse(model.uiState.value.dirty)
+        assertEquals(Minor(15_000), model.uiState.value.resolvedMinor())
+        assertEquals("cat-food", model.uiState.value.selectedCategoryId)
+        model.setNote("новая заметка")
+        advanceUntilIdle()
+        assertTrue(model.save())
+        advanceUntilIdle()
+        assertTrue(model.finished.value)
+        assertEquals(15_000L, fakes.txnDao.rows.value.single().amountMinor)
+        assertEquals("новая заметка", fakes.txnDao.rows.value.single().note)
+    }
+
+    @Test
+    fun legacyDraftCanSaveOnlyWhenItsOriginalFieldsStillMatch() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        val repo = TxnRepository(fakes.txnDao, fakes.accountDao)
+        val original = repo.addExpense("acc-rub", Money(Minor(10_000), CurrencyCode("RUB")), "cat-food", today)
+        val handle = SavedStateHandle()
+        val model = vm(fakes, editingTxnId = original.id, savedStateHandle = handle)
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+        model.setNote("черновик")
+        advanceUntilIdle()
+        val legacyState = handle.keys().filterNot { it == "txn_entry.entry_snapshot" }
+            .associateWith { handle.get<Any>(it) }
+
+        val upgradedHandle = SavedStateHandle(legacyState)
+        val unchanged = vm(fakes, editingTxnId = original.id, savedStateHandle = upgradedHandle)
+        backgroundScope.observe(unchanged)
+        advanceUntilIdle()
+        assertTrue("txn_entry.entry_snapshot" in upgradedHandle.keys())
+        assertTrue(unchanged.selectCategoryAndSave(null))
+        advanceUntilIdle()
+        assertTrue(unchanged.finished.value)
+        assertEquals("черновик", fakes.txnDao.rows.value.single().note)
+        assertNull(fakes.txnDao.rows.value.single().categoryId)
+
+        val synced = fakes.txnDao.rows.value.single().copy(amountMinor = 15_000, categoryId = "cat-food", note = null)
+        fakes.txnDao.update(synced)
+        val outdated = vm(fakes, editingTxnId = original.id, savedStateHandle = SavedStateHandle(legacyState))
+        backgroundScope.observe(outdated)
+        advanceUntilIdle()
+        assertTrue(outdated.save())
+        advanceUntilIdle()
+        assertEquals(synced, fakes.txnDao.rows.value.single())
+        assertFalse(outdated.finished.value)
+        assertEquals(R.string.txn_entry_conflict_title, outdated.messages.value?.resId)
+    }
+
+    @Test
+    fun recreatedPaneWithTheSameDefaultKeyLoadsTheNewOperation() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        val repo = TxnRepository(fakes.txnDao, fakes.accountDao)
+        val amount = Money(Minor(1250), CurrencyCode("RUB"))
+        val first = repo.addExpense("acc-rub", amount, "cat-food", today, "первая")
+        val second = repo.addExpense("acc-rub", amount, "cat-food", today, "вторая")
+        val firstStore = PaneFormStore()
+        val firstPane = ViewModelProvider.create(firstStore, viewModelFactory {
+            initializer { vm(fakes, editingTxnId = first.id) }
+        })[TxnEntryViewModel::class]
+        backgroundScope.observe(firstPane)
+        advanceUntilIdle()
+        assertEquals("первая", firstPane.uiState.value.note)
+        val firstScope = firstPane.viewModelScope
+        firstStore.close(firstPane)
+        assertFalse(firstScope.isActive)
+
+        val recreatedStore = PaneFormStore()
+        val secondPane = ViewModelProvider.create(recreatedStore, viewModelFactory {
+            initializer { vm(fakes, editingTxnId = second.id) }
+        })[TxnEntryViewModel::class]
+        backgroundScope.observe(secondPane)
+        advanceUntilIdle()
+        assertEquals("вторая", secondPane.uiState.value.note)
+        assertFalse(secondPane.finished.value)
+        recreatedStore.close(secondPane)
+    }
+
+    @Test
+    fun categoryUndoSurvivesCancellationOfTheSnackbarPresenter() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        val repo = TxnRepository(fakes.txnDao, fakes.accountDao)
+        val amount = Money(Minor(1250), CurrencyCode("RUB"))
+        val original = repo.addExpense("acc-rub", amount, "cat-food", today)
+        var now = 0L
+        val undo = CategoryEditUndoViewModel(repo, nowMs = { now })
+        val model = vm(fakes, editingTxnId = original.id, categoryUndo = undo)
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+        assertTrue(model.selectCategoryAndSave(null))
+        advanceUntilIdle()
+        val edit = checkNotNull(undo.pending.value)
+        now = edit.savedAtMs
+        val showing = CompletableDeferred<Unit>()
+        val presenter = launch {
+            undo.present(edit) {
+                showing.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        showing.await()
+        now += 1_000
+        presenter.cancelAndJoin()
+        assertEquals(edit, undo.pending.value)
+
+        undo.present(edit) { SnackbarResult.ActionPerformed }
+        advanceUntilIdle()
+        assertNull(undo.pending.value)
+        assertEquals("cat-food", fakes.txnDao.rows.value.single().categoryId)
+    }
+
+    @Test
+    fun categoryUndoReachesTheListAfterSwitchingPanesDuringTheWrite() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        val repo = TxnRepository(fakes.txnDao, fakes.accountDao)
+        val amount = Money(Minor(1250), CurrencyCode("RUB"))
+        val first = repo.addExpense("acc-rub", amount, "cat-food", today)
+        val second = repo.addExpense("acc-rub", amount, "cat-food", today)
+        val undo = CategoryEditUndoViewModel(repo)
+        val firstStore = PaneFormStore()
+        val firstPane = ViewModelProvider.create(firstStore, viewModelFactory {
+            initializer { vm(fakes, editingTxnId = first.id, categoryUndo = undo) }
+        })[TxnEntryViewModel::class]
+        val observation = backgroundScope.launch { firstPane.uiState.collect {} }
+        runCurrent()
+        val startWrite = CompletableDeferred<Unit>()
+        val finishWrite = CompletableDeferred<Unit>()
+        fakes.txnDao.beforeUpdate = {
+            startWrite.complete(Unit)
+            finishWrite.await()
+        }
+        assertTrue(firstPane.selectCategoryAndSave(null))
+        startWrite.await()
+        assertNull(undo.pending.value)
+
+        observation.cancelAndJoin()
+        val firstScope = firstPane.viewModelScope
+        firstStore.close(firstPane)
+        assertTrue(firstScope.isActive)
+        val secondStore = PaneFormStore()
+        val secondPane = ViewModelProvider.create(secondStore, viewModelFactory {
+            initializer { vm(fakes, editingTxnId = second.id, categoryUndo = undo) }
+        })[TxnEntryViewModel::class]
+        backgroundScope.observe(secondPane)
+        finishWrite.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(firstPane.finished.value)
+        assertFalse(firstScope.isActive)
+        assertFalse(secondPane.finished.value)
+        assertEquals(first.id, undo.pending.value?.change?.txnId)
+        assertEquals("cat-food", secondPane.uiState.value.selectedCategoryId)
+        secondStore.close(secondPane)
+    }
+
+    @Test
     fun `clearing the category can be undone unless a newer change won`() = runTest(dispatcher) {
         val fakes = Fakes().apply { seed() }
         val repo = TxnRepository(fakes.txnDao, fakes.accountDao)
@@ -572,15 +796,15 @@ class TxnEntryViewModelTest {
             "acc-rub", com.corriente.money.Money(com.corriente.money.Minor(1250), com.corriente.money.CurrencyCode("RUB")),
             "cat-food", today,
         )
-        val model = vm(fakes, editingTxnId = original.id)
+        val undo = CategoryEditUndoViewModel(repo)
+        val model = vm(fakes, editingTxnId = original.id, categoryUndo = undo)
         backgroundScope.observe(model)
         advanceUntilIdle()
         assertTrue(model.selectCategoryAndSave(null))
         advanceUntilIdle()
         assertNull(fakes.txnDao.rows.value.single().categoryId)
 
-        val edit = checkNotNull(model.takeCategoryEdit())
-        val undo = CategoryEditUndoViewModel(repo)
+        val edit = checkNotNull(undo.pending.value)
         undo.offer(edit.copy(savedAtMs = 0))
         undo.finish(checkNotNull(undo.pending.value), undo = true)
         assertEquals(R.string.txn_category_undo_unavailable, undo.messages.value?.resId)
@@ -608,7 +832,8 @@ class TxnEntryViewModelTest {
             "acc-rub", com.corriente.money.Money(com.corriente.money.Minor(1250), com.corriente.money.CurrencyCode("RUB")),
             "cat-food", today,
         )
-        val model = vm(fakes, editingTxnId = original.id)
+        val undo = CategoryEditUndoViewModel(repo)
+        val model = vm(fakes, editingTxnId = original.id, categoryUndo = undo)
         backgroundScope.observe(model)
         advanceUntilIdle()
 
@@ -616,7 +841,7 @@ class TxnEntryViewModelTest {
         assertTrue(model.selectCategoryAndSave(null))
         advanceUntilIdle()
         assertEquals(original, repo.getById(original.id))
-        assertNull(model.takeCategoryEdit())
+        assertNull(undo.pending.value)
         assertFalse(model.finished.value)
         assertEquals(R.string.txn_entry_error_save, model.messages.value?.resId)
 
@@ -625,7 +850,7 @@ class TxnEntryViewModelTest {
         advanceUntilIdle()
         assertTrue(model.finished.value)
         assertNull(fakes.txnDao.rows.value.single().categoryId)
-        assertNull(model.takeCategoryEdit())
+        assertNull(undo.pending.value)
     }
 
     @Test

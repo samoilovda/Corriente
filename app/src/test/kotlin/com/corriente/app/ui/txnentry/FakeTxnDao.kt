@@ -16,6 +16,7 @@ class FakeTxnDao : TxnDao() {
 
     /** Установить, чтобы записи бросали — для тестов обработки ошибок записи (F0.2). */
     var failWith: Throwable? = null
+    var beforeUpdate: suspend () -> Unit = {}
 
     override suspend fun insert(txn: TxnEntity) {
         failWith?.let { throw it }
@@ -27,6 +28,7 @@ class FakeTxnDao : TxnDao() {
     }
 
     override suspend fun update(txn: TxnEntity) {
+        beforeUpdate()
         failWith?.let { throw it }
         rows.value = rows.value.map { if (it.id == txn.id) txn else it }
     }
@@ -87,6 +89,10 @@ class FakeTxnDao : TxnDao() {
             AccountDeltaThroughRow(full.accountId, full.deltaMinor, throughByAccount[full.accountId]?.deltaMinor ?: 0L)
         }
     }
+
+    override suspend fun getAccountDeltaThrough(accountId: String, currencyCode: String, through: String): Long =
+        accountDeltas(rows.value.filter { it.date <= through })
+            .firstOrNull { it.accountId == accountId && it.currencyCode == currencyCode }?.deltaMinor ?: 0L
 
     private fun accountDeltas(list: List<TxnEntity>): List<AccountDeltaRow> {
         val acc = HashMap<Pair<String, String>, Long>()
