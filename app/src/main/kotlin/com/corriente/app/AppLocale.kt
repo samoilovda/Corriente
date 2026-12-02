@@ -14,7 +14,7 @@ import java.util.Locale
 object AppLocale {
 
     /** Значения для экрана выбора: `""` — как в системе, иначе BCP-47 тег из поддерживаемых. */
-    val supported: List<String> = listOf("", "en", "ru")
+    val supported: List<String> = listOf("", "en", "es", "ru")
 
     private const val PREFS = "app_locale"
     private const val KEY = "language"

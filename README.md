@@ -19,10 +19,10 @@ permission in the built app (ADR-013/I-24; the build checks the merged manifest;
 * **Versioning:** `versionCode`/`versionName` live in
   `gradle/libs.versions.toml`; the rule and history are in the "Версии"
   section below and in [`CHANGELOG.md`](CHANGELOG.md).
-* **Localization:** the UI ships in Russian (default) and English
-  (`values-en/`); number and date formatting stay locale-independent by
-  design (I-25) — an English-locale device gets English text with the same
-  number formatting as everywhere else.
+* **Localization:** the UI ships in English (default, `values/`), Russian
+  (`values-ru/`) and Spanish (`values-es/`); a device in any other language
+  gets English. Number and date formatting stay locale-independent by
+  design (I-25) — every language gets the same number formatting.
 * **Dependencies:** Kotlin stdlib/coroutines, AndroidX (Compose, Room,
   Navigation, Lifecycle, WorkManager, DataStore, Biometric, Glance,
   ui-test), `kotlinx-serialization`, and `kotlin-csv-jvm` for CSV

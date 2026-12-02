@@ -5,8 +5,9 @@ import org.junit.Test
 import java.io.File
 
 /**
- * A2.13: русский и английский наборы строк совпадают по ключам (`<string>` и `<plurals>`) — иначе новая строка
- * появляется только в одной локали, и в другой экран показывает fallback.
+ * A2.13: наборы строк всех языков совпадают по ключам (`<string>` и `<plurals>`) — иначе новая строка
+ * появляется только в одной локали, и в другой экран показывает fallback. `values` — английский (язык по умолчанию
+ * для неподдержанных локалей), `values-ru` и `values-es` — переводы; виджет проверяется так же.
  */
 class StringResourcesParityTest {
 
@@ -15,11 +16,18 @@ class StringResourcesParityTest {
         return Regex("""<(?:string|plurals|string-array)\s+name="([^"]+)"""").findAll(text).map { it.groupValues[1] }.toSet()
     }
 
+    private fun assertSameKeys(res: String) {
+        val base = keys("$res/values/strings.xml")
+        for (lang in listOf("ru", "es")) {
+            val other = keys("$res/values-$lang/strings.xml")
+            assertEquals("$res: нет в values-$lang", emptySet<String>(), base - other)
+            assertEquals("$res: нет в values (есть в values-$lang)", emptySet<String>(), other - base)
+        }
+    }
+
     @Test
-    fun `values and values-en define the same keys`() {
-        val ru = keys("src/main/res/values/strings.xml")
-        val en = keys("src/main/res/values-en/strings.xml")
-        assertEquals("нет в values-en", emptySet<String>(), ru - en)
-        assertEquals("нет в values", emptySet<String>(), en - ru)
+    fun `every language defines the same keys`() {
+        assertSameKeys("src/main/res")
+        assertSameKeys("../widget/src/main/res")
     }
 }

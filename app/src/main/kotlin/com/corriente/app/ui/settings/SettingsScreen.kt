@@ -414,6 +414,7 @@ private fun appVersion(context: android.content.Context): String =
 @androidx.compose.runtime.Composable
 private fun languageLabel(tag: String): String = when (tag) {
     "en" -> "English"
+    "es" -> "Español"
     "ru" -> "Русский"
     else -> stringResource(R.string.language_system)
 }

@@ -34,7 +34,7 @@ Needs JDK 17+ per README (CI uses 21), Android SDK (platform 37, build-tools 36)
 - New dependencies only from `docs/BUILD_PLAN.md` §1.3 and with explicit approval. Never add networking libraries, Play Services, Firebase, or any proprietary SDK.
 - No `<uses-permission>` in source manifests (only `tools:node="remove"`); merged manifest must not gain `INTERNET`.
 - No clever abstractions (no Arrow, generic repositories, custom DSLs, reflection, codegen besides Room and kotlinx-serialization).
-- User-visible strings go to `app/src/main/res/values` (Russian, default) and `values-en`. Number/date formatting stays locale-independent (I-25).
+- User-visible strings go to `res/values` (English, default for unsupported locales), `values-ru` and `values-es`, in `app` and `widget`; `StringResourcesParityTest` checks the key sets match. Number/date formatting stays locale-independent (I-25).
 - User-visible change → add an entry under `[Unreleased]` in `CHANGELOG.md`. Release version: `appVersionCode`/`appVersionName` in `gradle/libs.versions.toml` (code +1 per release APK, never reused); desktop uses separate `desktopVersion`. Rules: README "Версии".
 
 ## DB schema changes
