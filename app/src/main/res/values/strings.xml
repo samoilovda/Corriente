@@ -534,6 +534,8 @@
     <string name="sync_device_name">Device name</string>
     <string name="sync_start_here">Start syncing from this device</string>
     <string name="sync_start_here_hint">For the device you already track money on (usually the phone). It becomes the main device.</string>
+    <string name="sync_other_primary_text">“%1$s” is already the main device in this folder. Join the existing sync to connect this device.</string>
+    <string name="sync_other_primary_join">Join</string>
     <string name="sync_join">Join sync</string>
     <string name="sync_join_hint">For another device: data arrives from the folder once Syncthing has copied it.</string>
     <string name="sync_join_empty_folder">There is no sync data in the folder yet. Start syncing on the main device first and wait until Syncthing copies the folder here.</string>

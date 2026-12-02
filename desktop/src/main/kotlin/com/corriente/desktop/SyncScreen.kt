@@ -48,6 +48,7 @@ fun SyncScreen(c: DesktopContainer) {
     var ownId by remember { mutableStateOf<String?>(null) }
     var askJoin by remember { mutableStateOf(false) }
     var emptyFolder by remember { mutableStateOf(false) }
+    var otherPrimary by remember { mutableStateOf<DeviceInfo?>(null) }
 
     LaunchedEffect(status.lastRunAt, status.folder) {
         devices = c.sync.devices().sortedBy { it.name.lowercase() }
@@ -66,6 +67,14 @@ fun SyncScreen(c: DesktopContainer) {
     }
 
     val deviceName = name.trim().ifBlank { c.sync.defaultDeviceName }
+
+    fun requestJoin() = work {
+        when {
+            c.sync.devices().isEmpty() -> emptyFolder = true
+            c.sync.hasLocalData() -> askJoin = true
+            else -> c.sync.join(deviceName, replace = null)
+        }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp).width(720.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Синхронизация с телефоном", style = MaterialTheme.typography.headlineSmall)
@@ -89,21 +98,13 @@ fun SyncScreen(c: DesktopContainer) {
 
         if (!status.enabled) {
             OutlinedTextField(name, { name = it }, label = { Text("Имя компьютера") }, placeholder = { Text(c.sync.defaultDeviceName) }, singleLine = true)
-            Button(enabled = status.folder != null && !busy, onClick = {
-                work {
-                    when {
-                        c.sync.devices().isEmpty() -> emptyFolder = true
-                        c.sync.hasLocalData() -> askJoin = true
-                        else -> c.sync.join(deviceName, replace = null)
-                    }
-                }
-            }) { Text("Подключиться к синхронизации") }
+            Button(enabled = status.folder != null && !busy, onClick = ::requestJoin) { Text("Подключиться к синхронизации") }
             Text(
                 "Обычный путь: синхронизацию начинают на телефоне («Настройки → Синхронизация → Начать с этого устройства»), " +
                     "а компьютер подключается — данные придут из папки, когда Syncthing её перенесёт.",
                 style = MaterialTheme.typography.bodySmall,
             )
-            TextButton(enabled = status.folder != null && !busy, onClick = { work { c.sync.startHere(deviceName) } }) {
+            TextButton(enabled = status.folder != null && !busy, onClick = { work { otherPrimary = c.sync.startHere(deviceName) } }) {
                 Text("Начать синхронизацию с этого компьютера (если телефона в ней не будет)")
             }
         } else {
@@ -138,6 +139,15 @@ fun SyncScreen(c: DesktopContainer) {
         }
     }
 
+    otherPrimary?.let { primary ->
+        val primaryName = primary.name.ifBlank { primary.deviceId.take(8) }
+        AlertDialog(
+            onDismissRequest = { otherPrimary = null },
+            text = { Text("В папке уже есть основное устройство «$primaryName». Подключите этот компьютер к начатой синхронизации.") },
+            confirmButton = { TextButton(onClick = { otherPrimary = null; requestJoin() }) { Text("Подключиться") } },
+            dismissButton = { TextButton(onClick = { otherPrimary = null }) { Text("Отмена") } },
+        )
+    }
     if (emptyFolder) {
         AlertDialog(
             onDismissRequest = { emptyFolder = false },

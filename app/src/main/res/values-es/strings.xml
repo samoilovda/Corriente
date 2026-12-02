@@ -539,6 +539,8 @@
     <string name="sync_device_name">Nombre del dispositivo</string>
     <string name="sync_start_here">Empezar a sincronizar desde este dispositivo</string>
     <string name="sync_start_here_hint">Para el dispositivo donde ya llevas tus finanzas (normalmente el teléfono). Pasa a ser el dispositivo principal.</string>
+    <string name="sync_other_primary_text">«%1$s» ya es el dispositivo principal de esta carpeta. Conecta este dispositivo a la sincronización existente.</string>
+    <string name="sync_other_primary_join">Unirse</string>
     <string name="sync_join">Unirse a la sincronización</string>
     <string name="sync_join_hint">Para otro dispositivo: los datos llegan desde la carpeta cuando Syncthing los haya copiado.</string>
     <string name="sync_join_empty_folder">Aún no hay datos de sincronización en la carpeta. Primero empieza a sincronizar en el dispositivo principal y espera a que Syncthing copie la carpeta aquí.</string>

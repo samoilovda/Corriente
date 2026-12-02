@@ -24,12 +24,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 
-/** Что спросить у пользователя при подключении (docs/SYNC_DESIGN.md §6). */
+/** Что спросить у пользователя при первом подключении (docs/SYNC_DESIGN.md §6). */
 sealed interface JoinQuestion {
     /** В папке ещё нет ни одного устройства — подключаться не к чему. */
     data object EmptyFolder : JoinQuestion
     /** На этом устройстве свои данные: объединить или заменить. */
     data object HasLocalData : JoinQuestion
+    /** В папке уже есть основное устройство — предлагаем подключиться к нему. */
+    data class OtherPrimary(val primaryName: String, val deviceName: String) : JoinQuestion
 }
 
 class SyncViewModel(app: Application, private val controller: SyncController) : AndroidViewModel(app) {
@@ -76,10 +78,16 @@ class SyncViewModel(app: Application, private val controller: SyncController) : 
         return true
     }
 
-    fun startHere(name: String) = work { controller.startHere(name.trim().ifBlank { defaultDeviceName }) }
+    fun startHere(name: String) = work {
+        val deviceName = name.trim().ifBlank { defaultDeviceName }
+        controller.startHere(deviceName)?.let { primary ->
+            _question.value = JoinQuestion.OtherPrimary(primary.name.ifBlank { primary.deviceId.take(8) }, deviceName)
+        }
+    }
 
     /** Подключение: сначала проверяем папку и свои данные — при необходимости спрашиваем ([question]). */
     fun requestJoin(name: String) = work {
+        _question.value = null
         when {
             controller.devices().isEmpty() -> _question.value = JoinQuestion.EmptyFolder
             controller.hasLocalData() -> _question.value = JoinQuestion.HasLocalData

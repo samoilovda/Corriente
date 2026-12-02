@@ -544,6 +544,8 @@
     <string name="sync_device_name">Имя устройства</string>
     <string name="sync_start_here">Начать синхронизацию с этого устройства</string>
     <string name="sync_start_here_hint">Для устройства, где уже ведётся учёт (обычно телефон). Оно станет основным.</string>
+    <string name="sync_other_primary_text">В папке уже есть основное устройство «%1$s». Подключите это устройство к начатой синхронизации.</string>
+    <string name="sync_other_primary_join">Подключиться</string>
     <string name="sync_join">Подключиться к синхронизации</string>
     <string name="sync_join_hint">Для второго устройства: данные подтянутся из папки, когда Syncthing её перенесёт.</string>
     <string name="sync_join_empty_folder">В папке пока нет данных синхронизации. Сначала начните синхронизацию на основном устройстве и дождитесь, пока Syncthing перенесёт папку сюда.</string>

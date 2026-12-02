@@ -120,7 +120,17 @@ fun SyncScreen(onBack: () -> Unit, viewModel: SyncViewModel = viewModel(factory 
         }
     }
 
-    when (question) {
+    when (val currentQuestion = question) {
+        is JoinQuestion.OtherPrimary -> AlertDialog(
+            onDismissRequest = viewModel::dismissQuestion,
+            text = { Text(stringResource(R.string.sync_other_primary_text, currentQuestion.primaryName)) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.requestJoin(currentQuestion.deviceName) }) {
+                    Text(stringResource(R.string.sync_other_primary_join))
+                }
+            },
+            dismissButton = { TextButton(onClick = viewModel::dismissQuestion) { Text(stringResource(R.string.cancel)) } },
+        )
         JoinQuestion.EmptyFolder -> AlertDialog(
             onDismissRequest = viewModel::dismissQuestion,
             text = { Text(stringResource(R.string.sync_join_empty_folder)) },

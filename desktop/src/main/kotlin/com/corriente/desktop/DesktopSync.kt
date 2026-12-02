@@ -101,10 +101,13 @@ class DesktopSync(
 
     suspend fun hasLocalData(): Boolean = engine()?.hasLocalData() ?: false
 
-    suspend fun startHere(name: String) = mutex.withLock {
+    internal suspend fun startHere(name: String): DeviceInfo? = mutex.withLock {
         val engine = requireNotNull(engine())
+        val otherPrimary = engine.otherPrimary()
+        if (otherPrimary != null) return@withLock otherPrimary
         engine.enable(name, primary = true, baseline = true)
         runLocked(engine)
+        null
     }
 
     /** [replace] — своё удаляется перед подключением; null — своих данных нет; false — объединить. */

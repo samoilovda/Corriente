@@ -102,11 +102,14 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
         }
     }
 
-    /** «Начать синхронизацию с этого устройства»: основное устройство, выкладывает все свои данные. */
-    suspend fun startHere(deviceName: String) = mutex.withLock {
+    /** «Начать синхронизацию с этого устройства» или вернуть карточку основного устройства из папки. */
+    internal suspend fun startHere(deviceName: String): DeviceInfo? = mutex.withLock {
         val engine = requireNotNull(engine()) { "folder not chosen" }
+        val otherPrimary = withContext(Dispatchers.IO) { engine.otherPrimary() }
+        if (otherPrimary != null) return@withLock otherPrimary
         engine.enable(deviceName, primary = true, baseline = true)
         runLocked(engine)
+        null
     }
 
     /** На устройстве уже есть свои данные? Тогда при подключении нужно спросить, что с ними делать. */

@@ -75,10 +75,16 @@ class SyncEngine(
                 ?.let { runCatching { syncJson.decodeFromString(DeviceInfo.serializer(), it.decodeToString()) }.getOrNull() }
         }
 
+    /** Основное устройство в папке, кроме этого устройства. */
+    suspend fun otherPrimary(): DeviceInfo? {
+        val me = deviceId()
+        return devices().firstOrNull { it.primary && it.deviceId != me }
+    }
+
     /**
-     * Подключение устройства «с заменой данных» (§6): всё своё удаляется (кроме валют и настроек), дальше данные придут из
-     * папки. Перед вызовом — копия БД (`PreMigrationBackup`). Синхронизация в этот момент должна быть выключена, иначе
-     * удаления разошлись бы по устройствам.
+     * Подключение устройства «с заменой данных» (§6): локальные данные удаляются, журнал читается заново с новым id.
+     * Валюты и пользовательские настройки сохраняются. Перед вызовом — копия БД (`PreMigrationBackup`). Синхронизация
+     * в этот момент должна быть выключена, иначе удаления разошлись бы по устройствам.
      */
     suspend fun wipeLocalData() = db.writeTransaction {
         check(!isEnabled()) { "disable sync before wiping local data" }
@@ -88,6 +94,9 @@ class SyncEngine(
             "DELETE FROM account", "DELETE FROM import_batch", "DELETE FROM sync_row_meta", "DELETE FROM sync_deferred",
             "DELETE FROM sync_outbox",
         ).forEach { sql.exec(it) }
+        sql.exec("DELETE FROM app_setting WHERE `key` GLOB ? OR `key` IN (?, ?, ?)", "$CURSOR_PREFIX*", KEY_SEQ, KEY_CARD_AT, KEY_CLEANUP_AT)
+        // У других устройств мог остаться курсор для старого id: они пропустили бы пачки с повторными номерами.
+        set(KEY_DEVICE_ID, UUID.randomUUID().toString())
     }
 
     /** Есть ли на устройстве свои данные (счета/операции) — от этого зависит вопрос при подключении (§6). */
@@ -690,6 +699,7 @@ class SyncEngine(
         private const val KEY_SEQ = "sync.seq"
         private const val KEY_CARD_AT = "sync.card_at"
         private const val KEY_CLEANUP_AT = "sync.cleanup_at"
+        private const val CURSOR_PREFIX = "sync.cursor."
         /** S5: не появлявшееся дольше устройство не блокирует очистку; надгробия старше удаляются (90 суток). */
         private const val STALE_MS = 90L * 24 * 60 * 60 * 1000
         /** Автоочистка — не чаще раза в сутки и только когда своих пачек больше порога. */
@@ -701,7 +711,7 @@ class SyncEngine(
         private const val MAX_CLOCK_LEAD_MS = 24L * 60 * 60 * 1000
         /** Сколько раз пробовать применить чужое при пустом outbox; последняя попытка применяет в любом случае. */
         private const val IMPORT_ATTEMPTS = 5
-        private fun cursorKey(device: String) = "sync.cursor.$device"
+        private fun cursorKey(device: String) = "$CURSOR_PREFIX$device"
 
         /** Порядок применения вставок/правок (родители раньше детей); удаления — в обратном. */
         private val TABLE_ORDER = listOf(

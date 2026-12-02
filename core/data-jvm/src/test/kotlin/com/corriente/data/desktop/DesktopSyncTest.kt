@@ -2,6 +2,7 @@ package com.corriente.data.desktop
 
 import com.corriente.data.backup.BackupRepository
 import com.corriente.data.db.entity.AccountKind
+import com.corriente.data.db.entity.AppSettingEntity
 import com.corriente.data.model.Txn
 import com.corriente.data.repository.AccountRepository
 import com.corriente.data.repository.BudgetRepository
@@ -9,12 +10,14 @@ import com.corriente.data.repository.TxnRepository
 import com.corriente.data.sync.FileSyncFolder
 import com.corriente.data.sync.Hlc
 import com.corriente.data.sync.SyncEngine
+import com.corriente.data.sync.SyncPaths
 import com.corriente.money.CurrencyCode
 import com.corriente.money.Minor
 import com.corriente.money.Money
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -68,6 +71,94 @@ class DesktopSyncTest {
         listOf(phone, laptop).forEach { db ->
             assertTrue(BackupRepository.validate(BackupRepository(db).buildPayload()).isEmpty())
             db.close()
+        }
+    }
+
+    @Test
+    fun otherPrimaryIgnoresOwnCardAndJoinedDevices() = runBlocking {
+        val folder = FileSyncFolder(tmp.newFolder("sync-primary"))
+        val phone = DesktopDatabase.inMemory()
+        val laptop = DesktopDatabase.inMemory()
+        try {
+            val phoneEngine = SyncEngine(phone, folder)
+            val laptopEngine = SyncEngine(laptop, folder)
+            assertNull(phoneEngine.otherPrimary())
+
+            laptopEngine.enable("Ноутбук", primary = false, baseline = false)
+            laptopEngine.sync()
+            assertNull(phoneEngine.otherPrimary())
+
+            phoneEngine.enable("Телефон", primary = true, baseline = true)
+            phoneEngine.sync()
+            assertNull(phoneEngine.otherPrimary())
+            val phoneId = phoneEngine.deviceId()
+            val phoneCard = phoneEngine.devices().single { it.deviceId == phoneId }
+            assertTrue(phoneCard.primary)
+            assertEquals(phoneCard, laptopEngine.otherPrimary())
+        } finally {
+            laptop.close()
+            phone.close()
+        }
+    }
+
+    @Test
+    fun replacingLocalDataReimportsTheJournalAndStartsWithANewDeviceId() = runBlocking {
+        val folder = FileSyncFolder(tmp.newFolder("sync-rejoin"))
+        val phone = DesktopDatabase.inMemory()
+        val laptop = DesktopDatabase.inMemory()
+        try {
+            val phoneEngine = SyncEngine(phone, folder)
+            val laptopEngine = SyncEngine(laptop, folder)
+            val phoneTxns = TxnRepository(phone.txnDao(), phone.accountDao())
+            val laptopTxns = TxnRepository(laptop.txnDao(), laptop.accountDao())
+            val laptopSettings = laptop.appSettingDao()
+            val day = LocalDate.of(2026, 10, 11)
+            phoneEngine.enable("Телефон", primary = true, baseline = true)
+            phoneEngine.sync()
+            val cash = AccountRepository(phone.accountDao()).create("Наличные", rub, AccountKind.CASH, Money.zero(rub), 0)
+            val expense = phoneTxns.addExpense(cash.id, Money(Minor(500), rub), "seed-exp-groceries", day)
+            phoneEngine.sync()
+
+            laptopEngine.enable("Ноутбук", primary = false, baseline = true)
+            laptopEngine.sync()
+            phoneEngine.sync()
+            val phoneId = requireNotNull(phoneEngine.deviceId())
+            val oldLaptopId = requireNotNull(laptopEngine.deviceId())
+            assertEquals("2", laptopSettings.get("sync.cursor.$phoneId"))
+            assertEquals("1", phone.appSettingDao().get("sync.cursor.$oldLaptopId"))
+            assertEquals(expense, laptopTxns.getById(expense.id))
+
+            laptopSettings.set(AppSettingEntity("sync.cleanup_at", "1234"))
+            laptopSettings.set(AppSettingEntity("sync.cursor.old-device", "9"))
+            laptopSettings.set(AppSettingEntity("app_lock.enabled", "true"))
+            val currencies = laptop.currencyDao().observeAll().first()
+            laptopEngine.disable()
+            laptopEngine.wipeLocalData()
+            val settingsAfterWipe = laptopSettings.getAll().associate { it.key to it.value }
+            assertEquals(currencies, laptop.currencyDao().observeAll().first())
+            laptopEngine.enable("Ноутбук", primary = false, baseline = false)
+            laptopEngine.sync()
+
+            assertEquals(cash, AccountRepository(laptop.accountDao()).getById(cash.id))
+            assertEquals(expense, laptopTxns.getById(expense.id))
+            val newLaptopId = requireNotNull(laptopEngine.deviceId())
+            assertNotEquals(oldLaptopId, newLaptopId)
+            assertEquals(newLaptopId, settingsAfterWipe[SyncEngine.KEY_DEVICE_ID])
+            assertEquals("Ноутбук", settingsAfterWipe[SyncEngine.KEY_DEVICE_NAME])
+            assertEquals("true", settingsAfterWipe["app_lock.enabled"])
+            assertTrue(settingsAfterWipe.keys.none { it.startsWith("sync.cursor.") })
+            for (key in listOf("sync.seq", "sync.card_at", "sync.cleanup_at")) assertNull(settingsAfterWipe[key])
+
+            val income = laptopTxns.addIncome(cash.id, Money(Minor(5_000), rub), null, day, "с ноутбука")
+            laptopEngine.sync()
+            phoneEngine.sync()
+            assertEquals(income, phoneTxns.getById(income.id))
+            assertEquals("1", phone.appSettingDao().get("sync.cursor.$newLaptopId"))
+            assertEquals("1", phone.appSettingDao().get("sync.cursor.$oldLaptopId"))
+            assertTrue(folder.read(SyncPaths.changeFile(oldLaptopId, 1)) != null)
+        } finally {
+            laptop.close()
+            phone.close()
         }
     }
 
