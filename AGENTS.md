@@ -11,7 +11,6 @@ Docs, code comments, commit messages and CHANGELOG are in Russian: write them in
 - `desktop/` Compose Desktop window over `core/data-jvm`.
 - `widget/` Glance home-screen widgets.
 - `buildSrc/` `InvariantGuards` (source scan) and `MergedManifestGuard`, with tests.
-- `scripts/deploy.sh` debug build + install over Wi-Fi adb.
 - `docs/` plans, audits, architecture. `testdata/` synthetic Monefy CSV. `.github/workflows/ci.yml` runs `check assembleDebug`.
 
 ## Commands
@@ -21,7 +20,7 @@ Needs JDK 17+ per README (CI uses 21), Android SDK (platform 37, build-tools 36)
 - `./gradlew :desktop:packageDmg` — macOS installer, `desktop/build/compose/binaries/main/dmg/Corriente-<ver>.dmg`. `.msi` and `.deb` must be built on Windows/Linux (not run: no such machine).
 - `./gradlew :desktop:run` — run desktop from sources (not run: GUI). `CORRIENTE_DATA_DIR=/path` points it at other data.
 - `./gradlew assembleRelease` — signed minified APK (not run: needs a keystore). Fails by design without `RELEASE_STORE_FILE`/`RELEASE_STORE_PASSWORD`/`RELEASE_KEY_ALIAS`/`RELEASE_KEY_PASSWORD` (in `local.properties`, or `CORRIENTE_`-prefixed env vars). No fallback to debug signing.
-- `scripts/deploy.sh` — build the `daily` variant (release-like: R8, not debuggable, but signed with the local debug key, so it updates a debug install keeping data) and install it on the connected phone; `ANDROID_SERIAL=<serial>` picks the device. Verified over USB.
+- `scripts/deploy.sh` — build the `daily` variant (release-like: R8, not debuggable, but signed with the local debug key, so it updates a debug install keeping data) and install it on the phone over USB or Wi-Fi adb (`pair`/`connect` subcommands, see the script header); `ANDROID_SERIAL=<serial>` picks the device.
 - `adb shell input text` cannot type Cyrillic: use Latin in emulator smoke tests.
 
 ## Working rules
@@ -38,7 +37,7 @@ Needs JDK 17+ per README (CI uses 21), Android SDK (platform 37, build-tools 36)
 - User-visible change → add an entry under `[Unreleased]` in `CHANGELOG.md`. Release version: `appVersionCode`/`appVersionName` in `gradle/libs.versions.toml` (code +1 per release APK, never reused); desktop uses separate `desktopVersion`. Rules: README "Версии".
 
 ## DB schema changes
-- Current version: `AppDatabase.SCHEMA_VERSION` (`core/data/.../db/AppDatabase.kt`), 9 now. 
+- Current version: `AppDatabase.SCHEMA_VERSION` (`core/data/.../db/AppDatabase.kt`).
 - Bump the version, add an explicit `Migration` in `AppDatabaseAndroid.kt` and append it to `ALL_MIGRATIONS`. Add the same migration on `SQLiteConnection` to `DESKTOP_MIGRATIONS` (`core/data-jvm/.../desktop/DesktopMigrations.kt`): the desktop does not compile `AppDatabaseAndroid.kt`, and without it an existing desktop database fails to open (`DesktopMigrationTest` checks the chain). `fallbackToDestructiveMigration` is forbidden (I-20, scanned).
 - Commit the generated `core/data/schemas/com.corriente.data.db.AppDatabase/<N>.json`.
 - Add a migration test in `AppDatabaseMigrationTest` (androidTest), then run `connectedCheck`.
@@ -54,7 +53,7 @@ Needs JDK 17+ per README (CI uses 21), Android SDK (platform 37, build-tools 36)
 - AGP 9 uses built-in Kotlin: do not apply `org.jetbrains.kotlin.android`. Glance is 1.2.0 for AGP 9 compatibility.
 - Widget: the downward offset for HyperOS lives in `widget/.../QuickAddWidget.kt` and applies only on Xiaomi/Redmi/POCO. Keep that device check. The "−/+" widget deep link carries `from=widget`; after saving, the app closes back to the launcher.
 - DAOs are interfaces/abstract classes: write fakes by hand in tests.
-- Sync (Syncthing shared folder) and desktop details: `docs/SYNC_DESIGN.md`. Desktop has no Monefy import, auto-backup, lock or widget.
+- Sync (Syncthing shared folder) and desktop details: `docs/SYNC_DESIGN.md`. Desktop has no auto-backup, lock or widget.
 
 ## Never touch or commit
 - `local.properties`, keystores (`*.keystore`, `*.jks`), `RELEASE_*` values, `scripts/.device`.
