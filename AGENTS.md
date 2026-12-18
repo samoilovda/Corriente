@@ -3,6 +3,10 @@
 Corriente: personal offline multi-currency finance tracker for Android (Monefy replacement), plus a Compose Desktop window. No network code, no currency conversion.
 Docs, code comments, commit messages and CHANGELOG are in Russian: write them in Russian.
 
+## Session handoff (NOW.md)
+- Start every session by reading `NOW.md`: current state, next step, what waits for the owner.
+- Before you finish, update `NOW.md` in Russian: replace stale lines instead of appending, keep it under ~50 lines, keep its `<!-- board -->` block current (format: `~/Projects/hq/playbook/board.md`), commit it together with your work.
+
 ## Modules
 - `app/` Android app: Compose UI, ViewModels, navigation, workers, backup/lock screens.
 - `core/money/` pure Kotlin/JVM money types (`Money`, calculator). No Android SDK.
