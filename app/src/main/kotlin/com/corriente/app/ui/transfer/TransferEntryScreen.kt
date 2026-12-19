@@ -62,6 +62,8 @@ fun TransferEntryScreen(
     ),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val fromError = state.fromAmountText.isNotBlank() && state.fromMinor == null
+    val toError = state.toAmountText.isNotBlank() && state.toMinor == null
     val finished by viewModel.finished.collectAsState()
     val message by viewModel.messages.collectAsState()
     val pendingUndo by viewModel.pendingUndo.collectAsState()
@@ -121,6 +123,8 @@ fun TransferEntryScreen(
             OutlinedTextField(
                 value = state.fromAmountText,
                 onValueChange = viewModel::setFromAmount,
+                isError = fromError,
+                supportingText = if (fromError) { { Text(stringResource(R.string.amount_invalid)) } } else null,
                 label = { Text("${stringResource(R.string.transfer_amount)}, ${state.fromAccount?.currency?.code?.code.orEmpty()}") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -137,6 +141,8 @@ fun TransferEntryScreen(
                 OutlinedTextField(
                     value = state.toAmountText,
                     onValueChange = viewModel::setToAmount,
+                    isError = toError,
+                    supportingText = if (toError) { { Text(stringResource(R.string.amount_invalid)) } } else null,
                     label = { Text("${stringResource(R.string.transfer_received)}, ${state.toAccount?.currency?.code?.code.orEmpty()}") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),

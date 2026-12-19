@@ -15,6 +15,12 @@ abstract class TxnDao {
     @Insert
     abstract suspend fun insert(txn: TxnEntity)
 
+    @Transaction
+    internal open suspend fun insertValidated(txn: TxnEntity, validate: suspend () -> Unit) {
+        validate()
+        insert(txn)
+    }
+
     @Insert
     abstract suspend fun insertAll(txns: List<TxnEntity>)
 

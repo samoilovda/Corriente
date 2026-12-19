@@ -331,6 +331,7 @@
     <string name="budgets_amount">Amount</string>
     <string name="budgets_delete_confirm_title">Delete this budget?</string>
     <string name="report_budget_over">Over budget</string>
+    <string name="amount_invalid">Check the amount and decimal places</string>
     <string name="budgets_error_invalid_amount">Enter an amount greater than zero</string>
     <string name="recurring_error_invalid_amount">Enter an amount greater than zero</string>
     <string name="recurring_error_invalid_day">The day of month must be between 1 and 31</string>

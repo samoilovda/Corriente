@@ -98,6 +98,7 @@ fun SyncScreen(onBack: () -> Unit, viewModel: SyncViewModel = viewModel(factory 
             }
 
             if (!status.enabled) {
+                status.lastError?.let { Text(syncErrorText(it), color = MaterialTheme.colorScheme.error) }
                 NotEnabledBody(
                     name = name,
                     defaultName = viewModel.defaultDeviceName,

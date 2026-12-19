@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.net.toUri
 import com.corriente.data.db.AppDatabase
+import com.corriente.data.db.writeTransaction
 import com.corriente.data.db.PreMigrationBackup
 import com.corriente.data.db.entity.AppSettingEntity
 import com.corriente.data.sync.DeviceInfo
@@ -126,10 +127,11 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
                 runCatching { db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
                 PreMigrationBackup.copyDatabaseFile(context, AppDatabase.DB_NAME, REASON_BEFORE_JOIN)
             }
-            engine.wipeLocalData()
+            runLocked(engine, replaceWith = deviceName)
+        } else {
+            engine.enable(deviceName, primary = false, baseline = mode == JoinMode.MERGE)
+            runLocked(engine)
         }
-        engine.enable(deviceName, primary = false, baseline = mode == JoinMode.MERGE)
-        runLocked(engine)
     }
 
     suspend fun disable() = mutex.withLock { engine()?.disable() ?: db.syncDao().setState(com.corriente.data.sync.SyncStateEntity(enabled = false)) }
@@ -159,8 +161,14 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
 
     suspend fun ownDeviceId(): String? = engine()?.deviceId()
 
-    private suspend fun runLocked(engine: SyncEngine): SyncError? = withContext(Dispatchers.IO) {
-        val outcome = runCatching { engine.sync() }
+    private suspend fun runLocked(engine: SyncEngine, replaceWith: String? = null): SyncError? = withContext(Dispatchers.IO) {
+        val outcome = runCatching {
+            if (replaceWith == null) engine.sync() else db.writeTransaction {
+                engine.wipeLocalData()
+                engine.enable(replaceWith, primary = false, baseline = false)
+                engine.sync()
+            }
+        }
         val error = outcome.exceptionOrNull()?.let(::classifySyncError)
         val result = outcome.getOrNull()
         val newer = result?.newerSchemaDevices.orEmpty().let { ids ->

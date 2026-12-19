@@ -5,6 +5,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.corriente.app.R
 import com.corriente.app.ui.common.WritingViewModel
+import com.corriente.app.ui.common.parseAmount
 import com.corriente.app.ui.common.uiMessage
 import com.corriente.data.model.Txn
 import com.corriente.data.repository.AccountRepository
@@ -56,7 +57,7 @@ data class TransferUiState(
     val sameCurrency: Boolean get() = fromAccount?.currency?.code == toAccount?.currency?.code
 
     private fun minor(text: String, currency: Currency?): Minor? =
-        currency?.let { AmountInput.fromText(text, it).toMinorOrNull(it) }
+        currency?.let { parseAmount(text, it) }
 
     val fromMinor: Minor? get() = minor(fromAmountText, fromAccount?.currency)
     val toMinor: Minor? get() = if (sameCurrency) fromMinor else minor(toAmountText, toAccount?.currency)
@@ -209,7 +210,7 @@ class TransferEntryViewModel(
         val state = uiState.value
         val fromCur = state.fromAccount?.currency ?: return f.copy(rateError = false)
         val toCur = state.toAccount?.currency ?: return f.copy(rateError = false)
-        val fromMinor = AmountInput.fromText(f.fromAmountText, fromCur).toMinorOrNull(fromCur)
+        val fromMinor = parseAmount(f.fromAmountText, fromCur)
             ?: return f.copy(toAmountText = "", rateError = false)
         return try {
             val toMinor = DealRate.applyRate(Money(fromMinor, fromCur.code), fromCur, rate, toCur)

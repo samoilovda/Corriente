@@ -332,6 +332,7 @@
     <string name="budgets_amount">Importe</string>
     <string name="budgets_delete_confirm_title">¿Eliminar este presupuesto?</string>
     <string name="report_budget_over">Presupuesto superado</string>
+    <string name="amount_invalid">Revisa el importe y los decimales</string>
     <string name="budgets_error_invalid_amount">Introduce un importe mayor que cero</string>
     <string name="recurring_error_invalid_amount">Introduce un importe mayor que cero</string>
     <string name="recurring_error_invalid_day">El día del mes debe estar entre 1 y 31</string>

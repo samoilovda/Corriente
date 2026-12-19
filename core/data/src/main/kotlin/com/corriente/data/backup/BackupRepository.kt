@@ -134,7 +134,7 @@ class BackupRepository(private val db: AppDatabase) : BackupIo {
             // бэкапа с хотя бы одной импортированной операцией падало SQLITE_CONSTRAINT_FOREIGNKEY).
             db.currencyDao().insertAll(payload.currencies.map { it.toEntity() })
             payload.accounts.forEach { db.accountDao().insert(it.toEntity()) }
-            payload.categories.forEach { db.categoryDao().insert(it.toEntity()) }
+            categoriesParentsFirst(payload.categories).forEach { db.categoryDao().insert(it.toEntity()) }
             payload.importBatches.forEach { db.importBatchDao().insert(it.toEntity()) }
             db.txnDao().insertAll(payload.transactions.map { it.toEntity() })
             payload.importAliases.forEach { db.importAliasDao().upsert(it.toEntity()) }
@@ -414,6 +414,18 @@ internal fun AccountEntity.toBackup() = AccountBackup(
 internal fun AccountBackup.toEntity() = AccountEntity(
     id, name, currencyCode, AccountKind.valueOf(kind), openingBalanceMinor, color, icon, displayOrder, isArchived, includeInTotal,
 )
+
+/** Порядок показа из файла не гарантирует, что родитель уже вставлен (внешний ключ SQLite). */
+internal fun categoriesParentsFirst(categories: List<CategoryBackup>): List<CategoryBackup> {
+    val children = categories.groupBy { it.parentId }
+    val ordered = children[null].orEmpty().toMutableList()
+    var index = 0
+    while (index < ordered.size) {
+        ordered.addAll(children[ordered[index++].id].orEmpty())
+    }
+    require(ordered.size == categories.size)
+    return ordered
+}
 
 internal fun CategoryEntity.toBackup() = CategoryBackup(
     id, name, kind.name, parentId, color, icon, origin.name, displayOrder, isArchived, importBatchId,

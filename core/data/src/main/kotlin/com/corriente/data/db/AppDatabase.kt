@@ -11,6 +11,7 @@ import com.corriente.data.db.dao.CurrencyDao
 import com.corriente.data.db.dao.ImportAliasDao
 import com.corriente.data.db.dao.ImportBatchDao
 import com.corriente.data.db.dao.RecurrenceDao
+import com.corriente.data.db.dao.RoomAccountDao
 import com.corriente.data.db.dao.TxnDao
 import com.corriente.data.db.entity.AccountEntity
 import com.corriente.data.db.entity.AppSettingEntity
@@ -51,7 +52,8 @@ import com.corriente.data.db.entity.TxnFtsEntity
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun currencyDao(): CurrencyDao
-    abstract fun accountDao(): AccountDao
+    internal abstract fun roomAccountDao(): RoomAccountDao
+    open fun accountDao(): AccountDao = roomAccountDao()
     abstract fun categoryDao(): CategoryDao
     abstract fun txnDao(): TxnDao
     abstract fun importBatchDao(): ImportBatchDao

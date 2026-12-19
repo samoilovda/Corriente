@@ -5,18 +5,19 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.corriente.app.R
 import com.corriente.app.ui.categories.CategoryPalette
+import com.corriente.app.ui.common.InvalidInputException
 import com.corriente.app.ui.common.WritingViewModel
 import com.corriente.app.ui.common.blockedMessage
-import com.corriente.data.repository.DeleteResult
+import com.corriente.app.ui.common.parseAmount
 import com.corriente.app.ui.common.uiMessage
 import com.corriente.data.db.entity.AccountKind
 import com.corriente.data.model.Account
 import com.corriente.data.repository.AccountRepository
 import com.corriente.data.repository.CurrencyRepository
+import com.corriente.data.repository.DeleteResult
 import com.corriente.data.repository.TxnRepository
 import com.corriente.data.usecase.AccountBalanceUseCase
 import com.corriente.data.usecase.totalsByCurrency
-import com.corriente.money.AmountInput
 import com.corriente.money.Currency
 import com.corriente.money.CurrencyCode
 import com.corriente.money.Minor
@@ -98,16 +99,15 @@ private fun AccountsUiState.activeRow(id: String): AccountRow? =
 private fun Account.toRow(currenciesByCode: Map<String, Currency>): AccountRow =
     AccountRow(this, currenciesByCode[currency.code] ?: fallbackCurrency(currency))
 
-/**
- * Разбор поля «начальный остаток». Величина — через инвариант-безопасный [AmountInput] (I-25),
- * знак — отдельно: счёт-долг стартует с отрицательного остатка, а [AmountInput] по контракту
- * всегда неотрицателен.
- */
-internal fun openingBalanceMinor(text: String, currency: Currency): Minor {
-    val normalized = text.trim().replace('−', '-').replace('–', '-')
-    val negative = normalized.startsWith("-")
-    val magnitude = AmountInput.fromText(normalized, currency).toMinorOrNull(currency)?.raw ?: 0L
-    return Minor(if (negative) -magnitude else magnitude)
+/** Остаток может быть отрицательным. Только пустой начальный остаток означает ноль. */
+internal fun openingBalanceMinor(text: String, currency: Currency): Minor? {
+    val value = text.trim()
+    if (value.isEmpty()) return Minor(0)
+    val negative = value.first() in "-−–"
+    val digits = if (negative) value.drop(1) else value
+    if (digits.firstOrNull()?.isWhitespace() == true) return null
+    val magnitude = parseAmount(digits, currency) ?: return null
+    return if (negative) Minor(Math.negateExact(magnitude.raw)) else magnitude
 }
 
 /**
@@ -260,7 +260,7 @@ class AccountsViewModel(
             refreshToday()
             return false
         }
-        val actual = Money(openingBalanceMinor(actualText, target.currency), target.currency.code)
+        val actual = Money(openingBalanceMinor(actualText, target.currency) ?: return false, target.currency.code)
         // W3: повторный тап до конца записи не пишет вторую поправку от того же остатка.
         return launchWrite(
             onError = { uiMessage(R.string.adjust_error_save) },
@@ -279,11 +279,13 @@ class AccountsViewModel(
         val editor = _editor.value
 
         launchWrite(
-            onError = { uiMessage(R.string.accounts_error_save) },
+            onError = { (it as? InvalidInputException)?.ui ?: uiMessage(R.string.accounts_error_save) },
             onSuccess = { _editor.value = null },
         ) {
             val currency = currencies.getByCode(form.currency) ?: fallbackCurrency(form.currency)
-            val money = Money(openingBalanceMinor(form.openingBalanceText, currency), form.currency)
+            val minor = openingBalanceMinor(form.openingBalanceText, currency)
+                ?: throw InvalidInputException(uiMessage(R.string.amount_invalid))
+            val money = Money(minor, form.currency)
             val id = editor?.editingId
             val icon = form.icon?.trim()?.ifBlank { null }
             if (id == null) {

@@ -324,4 +324,16 @@ class TransferEntryViewModelTest {
 
         assertEquals(1, fakes.txnDao.rows.value.size)
     }
+
+    @Test fun rejectsAmbiguousAmounts() = runTest(dispatcher) {
+        val model = vm(Fakes().apply { seed() })
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+        for (text in listOf("1,234.56", "1.234", "1a2", "-10")) {
+            model.setFromAmount(text)
+            advanceUntilIdle()
+            assertNull(model.uiState.value.fromMinor)
+            assertTrue(!model.uiState.value.canSave)
+        }
+    }
 }

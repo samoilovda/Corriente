@@ -7,13 +7,13 @@ import com.corriente.app.R
 import com.corriente.app.ui.common.InvalidInputException
 import com.corriente.app.ui.common.WritingViewModel
 import com.corriente.app.ui.common.amountTextIsPositive
+import com.corriente.app.ui.common.parseAmount
 import com.corriente.app.ui.common.uiMessage
 import com.corriente.data.db.entity.CategoryKind
 import com.corriente.data.model.Category
 import com.corriente.data.repository.BudgetRepository
 import com.corriente.data.repository.CategoryRepository
 import com.corriente.data.repository.CurrencyRepository
-import com.corriente.money.AmountInput
 import com.corriente.money.Currency
 import com.corriente.money.CurrencyCode
 import com.corriente.money.Money
@@ -118,6 +118,7 @@ class BudgetsViewModel(
         currentMonth.value = java.time.YearMonth.from(today())
     }
 
+    internal val editorCurrencies = currencyRepository.observeAll()
     private val editorState = MutableStateFlow<BudgetEditor?>(null)
 
     val uiState: StateFlow<BudgetsUiState> = combine(
@@ -205,7 +206,7 @@ class BudgetsViewModel(
             onSuccess = { editorState.value = null },
         ) {
             val currencyMeta = currencyRepository.getByCode(CurrencyCode(editor.currencyCode)) ?: fallbackCurrency(editor.currencyCode)
-            val minor = AmountInput.fromText(editor.amountText, currencyMeta).toMinorOrNull(currencyMeta) ?: throw InvalidInputException(uiMessage(R.string.budgets_error_invalid_amount))
+            val minor = parseAmount(editor.amountText, currencyMeta) ?: throw InvalidInputException(uiMessage(R.string.budgets_error_invalid_amount))
             if (minor.raw <= 0) throw InvalidInputException(uiMessage(R.string.budgets_error_invalid_amount))
             val money = Money(minor, CurrencyCode(editor.currencyCode))
             if (editor.editingId != null) {

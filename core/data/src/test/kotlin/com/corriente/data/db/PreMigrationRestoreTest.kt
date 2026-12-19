@@ -70,4 +70,18 @@ class PreMigrationRestoreTest {
         assertTrue(PreMigrationBackup.applyPendingRestore(db))
         assertEquals("oldest", db.readText())
     }
+
+    @Test
+    fun rotationIgnoresReasonAndAlwaysKeepsJustMadeCopy() {
+        val db = dbFile()
+        copy(db, "v6", "20250101-100000", "a")
+        copy(db, "v7", "20250201-100000", "b")
+        copy(db, "v8", "20250301-100000", "c")
+        val newest = requireNotNull(PreMigrationBackup.copyDatabaseFile(db, "pre-restore", Date(1767225600000L)))
+        assertTrue(newest.exists())
+        assertEquals(listOf("pre-restore", "v8", "v7"), PreMigrationBackup.listCopies(db).map { it.reason })
+        val rollback = requireNotNull(PreMigrationBackup.copyDatabaseFile(db, "pre-sync-join", Date(0)))
+        assertTrue(rollback.exists())
+        assertEquals(3, PreMigrationBackup.listCopies(db).size)
+    }
 }

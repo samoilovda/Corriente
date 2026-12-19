@@ -123,8 +123,7 @@ class TxnRepository(
             note = note,
         )
         val entity = txn.toEntity()
-        validate(entity)
-        txnDao.insert(entity)
+        txnDao.insertValidated(entity) { validate(entity) }
         return txn
     }
 
@@ -149,8 +148,7 @@ class TxnRepository(
             note = note,
         )
         val entity = txn.toEntity()
-        validate(entity)
-        txnDao.insert(entity)
+        txnDao.insertValidated(entity) { validate(entity) }
         return txn
     }
 
@@ -170,8 +168,7 @@ class TxnRepository(
             note = note,
         )
         val entity = txn.toEntity()
-        validate(entity)
-        txnDao.insert(entity)
+        txnDao.insertValidated(entity) { validate(entity) }
         return txn
     }
 
@@ -214,8 +211,7 @@ class TxnRepository(
             note = note,
         )
         val entity = txn.toEntity()
-        validate(entity)
-        txnDao.insert(entity)
+        txnDao.insertValidated(entity) { validate(entity) }
         return txn
     }
 
@@ -353,8 +349,7 @@ class TxnRepository(
      */
     suspend fun restore(txn: Txn) {
         val entity = txn.toEntity()
-        validate(entity, checkCategoryKind = false) // «как было» — ничего нового не вносим
-        txnDao.insert(entity)
+        txnDao.insertValidated(entity) { validate(entity, checkCategoryKind = false) }
     }
 
     /**

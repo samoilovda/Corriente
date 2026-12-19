@@ -1,12 +1,12 @@
 package com.corriente.desktop
 
 import com.corriente.data.db.AppDatabase
+import com.corriente.data.db.writeTransaction
 import com.corriente.data.db.entity.AppSettingEntity
 import com.corriente.data.sync.DeviceInfo
 import com.corriente.data.sync.FileSyncFolder
 import com.corriente.data.sync.SyncEngine
 import com.corriente.data.sync.SyncIntegrityException
-import com.corriente.data.sync.SyncStateEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
@@ -115,13 +115,14 @@ class DesktopSync(
         val engine = requireNotNull(engine())
         if (replace == true) {
             beforeReplace()
-            engine.wipeLocalData()
+            runLocked(engine, replaceWith = name)
+        } else {
+            engine.enable(name, primary = false, baseline = replace == false)
+            runLocked(engine)
         }
-        engine.enable(name, primary = false, baseline = replace == false)
-        runLocked(engine)
     }
 
-    suspend fun disable() = mutex.withLock { db.syncDao().setState(SyncStateEntity(enabled = false)) }
+    suspend fun disable() = mutex.withLock { engine()?.disable() ?: Unit }
 
     suspend fun runOnce(): String? = mutex.withLock {
         val engine = engine() ?: return@withLock null
@@ -136,8 +137,14 @@ class DesktopSync(
         runCatching { engine.cleanup() }.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
     }
 
-    private suspend fun runLocked(engine: SyncEngine): String? {
-        val outcome = runCatching { engine.sync() }
+    private suspend fun runLocked(engine: SyncEngine, replaceWith: String? = null): String? {
+        val outcome = runCatching {
+            if (replaceWith == null) engine.sync() else db.writeTransaction {
+                engine.wipeLocalData()
+                engine.enable(replaceWith, primary = false, baseline = false)
+                engine.sync()
+            }
+        }
         val error = outcome.exceptionOrNull()?.let { e ->
             when (e) {
                 is SyncIntegrityException -> "Изменения с других устройств не применены: данные не прошли бы проверку целостности."

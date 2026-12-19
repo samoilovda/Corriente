@@ -333,6 +333,7 @@
     <string name="budgets_amount">Сумма</string>
     <string name="budgets_delete_confirm_title">Удалить этот бюджет?</string>
     <string name="report_budget_over">Перерасход</string>
+    <string name="amount_invalid">Проверьте сумму и число знаков после запятой</string>
     <string name="budgets_error_invalid_amount">Введите сумму больше нуля</string>
     <string name="recurring_error_invalid_amount">Введите сумму больше нуля</string>
     <string name="recurring_error_invalid_day">День месяца — число от 1 до 31</string>

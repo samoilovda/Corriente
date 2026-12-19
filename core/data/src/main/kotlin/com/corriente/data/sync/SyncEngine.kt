@@ -59,14 +59,19 @@ class SyncEngine(
      * иначе данные, появившиеся до включения, никогда не попали бы в журнал (§6). [primary] — основное устройство (§10).
      */
     suspend fun enable(name: String, primary: Boolean, baseline: Boolean) = db.writeTransaction {
+        val resuming = isEnabled() || settings.get(KEY_PAUSED) != null
+        settings.delete(KEY_PAUSED)
         if (settings.get(KEY_DEVICE_ID) == null) set(KEY_DEVICE_ID, UUID.randomUUID().toString())
         set(KEY_DEVICE_NAME, name)
         set(KEY_PRIMARY, primary.toString())
         dao.setState(SyncStateEntity(enabled = true))
-        if (baseline) enqueueAll()
+        // После отключения в очереди уже есть все локальные правки, включая удаления.
+        if (baseline && (primary || !resuming)) enqueueAll()
     }
 
-    suspend fun disable() = dao.setState(SyncStateEntity(enabled = false))
+    suspend fun disable() {
+        if (isEnabled()) set(KEY_PAUSED, "true")
+    }
 
     /** Карточки всех устройств из папки (включая это) — для экрана «Синхронизация». */
     fun devices(): List<DeviceInfo> =
@@ -88,6 +93,8 @@ class SyncEngine(
      */
     suspend fun wipeLocalData() = db.writeTransaction {
         check(!isEnabled()) { "disable sync before wiping local data" }
+        dao.setState(SyncStateEntity(enabled = false))
+        settings.delete(KEY_PAUSED)
         listOf(
             "DELETE FROM txn", "DELETE FROM budget", "DELETE FROM recurrence", "DELETE FROM import_alias",
             "DELETE FROM category_redirect", "DELETE FROM category WHERE parent_id IS NOT NULL", "DELETE FROM category",
@@ -95,6 +102,8 @@ class SyncEngine(
             "DELETE FROM sync_outbox",
         ).forEach { sql.exec(it) }
         sql.exec("DELETE FROM app_setting WHERE `key` GLOB ? OR `key` IN (?, ?, ?)", "$CURSOR_PREFIX*", KEY_SEQ, KEY_CARD_AT, KEY_CLEANUP_AT)
+        sql.exec("DELETE FROM app_setting WHERE `key` GLOB ?", "$RECEIVED_PREFIX*")
+        set(KEY_REPLACING, "true")
         // У других устройств мог остаться курсор для старого id: они пропустили бы пачки с повторными номерами.
         set(KEY_DEVICE_ID, UUID.randomUUID().toString())
     }
@@ -258,17 +267,28 @@ class SyncEngine(
         val incoming = mutableListOf<RowChange>()
         val newerSchema = mutableListOf<String>()
         val cursors = mutableMapOf<String, Long>()
-        for (device in folder.list(SyncPaths.CHANGES).sorted()) {
+        val replacing = settings.get(KEY_REPLACING) != null
+        // При замене пропуск, битый файл или отложенная ссылка оставили бы вместо местной БД неполные данные.
+        val advertised = if (replacing) devices().associate { it.deviceId to it.lastSeq } else emptyMap()
+        val snapshots = folder.list(SyncPaths.SNAPSHOTS).filter { it.endsWith(".json") }.map { it.removeSuffix(".json") }
+        val sources = folder.list(SyncPaths.CHANGES) + snapshots + advertised.keys
+        for (device in sources.distinct().sorted()) {
             // Служебное чужих программ (`.stfolder` Syncthing, `.DS_Store` macOS) — не устройства.
             if (device == me || device.startsWith(".")) continue
             val cursor = settings.get(cursorKey(device))?.toLongOrNull() ?: 0L
+            // При пропуске номера (в том числе после резервирования без записи) следующие
+            // пачки применяем сразу, но подтверждаем их только после заполнения пропуска.
+            val receivedKey = "$RECEIVED_PREFIX$device"
+            val previous = settings.get(receivedKey)
+            val received = previous.orEmpty().split(',').mapNotNull { it.toLongOrNull() }.toMutableSet()
             var last = cursor
             val all = folder.list(SyncPaths.changesDir(device))
                 .mapNotNull { name -> SyncPaths.seqOf(name)?.let { it to name } }
                 .sortedBy { it.first }
             // S5: первых нужных пачек уже нет (устройство их убрало при очистке) — сначала снимок этого устройства.
-            if (all.firstOrNull()?.first?.let { it > cursor + 1 } != false) {
-                val snapshot = readSnapshot(device)
+            if (device in snapshots && (replacing || all.none { it.first == cursor + 1 })) {
+                val snapshot = readSnapshot(device)?.takeIf { it.deviceId == device }
+                if (replacing && snapshot == null) throw SyncIntegrityException(emptyList())
                 if (snapshot != null && snapshot.seq > cursor) {
                     if (snapshot.schemaVersion > AppDatabase.SCHEMA_VERSION || snapshot.formatVersion > ChangeFile.FORMAT_VERSION) {
                         newerSchema += device
@@ -276,22 +296,36 @@ class SyncEngine(
                     }
                     incoming += snapshot.changes
                     last = snapshot.seq
+                    received.removeAll { it <= last }
                 }
             }
-            val files = all.filter { it.first > last }
-            for ((seq, name) in files) {
+            for ((seq, name) in all) {
+                if (seq <= last || seq in received) continue
                 // Битый/недописанный файл — дальше этого устройства пока не идём (порядок важен).
-                val bytes = folder.read("${SyncPaths.changesDir(device)}/$name") ?: break
-                val file = runCatching { syncJson.decodeFromString(ChangeFile.serializer(), bytes.decodeToString()) }.getOrNull() ?: break
+                val bytes = folder.read("${SyncPaths.changesDir(device)}/$name")
+                val file = bytes?.let { runCatching { syncJson.decodeFromString(ChangeFile.serializer(), it.decodeToString()) }.getOrNull() }
+                if (file == null || file.deviceId != device || file.seq != seq) {
+                    if (replacing) throw SyncIntegrityException(emptyList())
+                    break
+                }
                 if (file.schemaVersion > AppDatabase.SCHEMA_VERSION || file.formatVersion > ChangeFile.FORMAT_VERSION) {
                     newerSchema += device
                     break
                 }
                 incoming += file.changes
-                last = seq
+                received += seq
+            }
+            while (received.remove(last + 1)) last++
+            if (replacing && (received.isNotEmpty() || last < (advertised[device] ?: 0L))) {
+                throw SyncIntegrityException(emptyList())
+            }
+            val pending = received.takeIf { it.isNotEmpty() }?.joinToString(",")
+            if (pending != previous) {
+                if (pending == null) settings.delete(receivedKey) else set(receivedKey, pending)
             }
             if (last > cursor) cursors[device] = last
         }
+        if (replacing && (incoming.isEmpty() || newerSchema.isNotEmpty())) throw SyncIntegrityException(emptyList())
         val deferredBefore = dao.deferred().mapNotNull {
             runCatching { syncJson.decodeFromString(RowChange.serializer(), it.payload) }.getOrNull()
         }
@@ -341,11 +375,13 @@ class SyncEngine(
 
         dao.setState(SyncStateEntity(enabled = true, applying = false))
 
+        if (replacing && (counters.deferred != 0 || counters.applied == 0)) throw SyncIntegrityException(emptyList())
         val problems = BackupRepository.validate(BackupRepository(db).buildPayload())
         if (problems.isNotEmpty()) throw SyncIntegrityException(problems)
 
         cursors.forEach { (device, seq) -> set(cursorKey(device), seq.toString()) }
         writeDeviceInfo(me)
+        if (replacing) settings.delete(KEY_REPLACING)
         return Result(
             applied = counters.applied,
             deferred = counters.deferred,
@@ -695,10 +731,13 @@ class SyncEngine(
         const val KEY_DEVICE_ID = "sync.device_id"
         const val KEY_DEVICE_NAME = "sync.device_name"
         const val KEY_PRIMARY = "sync.primary"
+        private const val KEY_REPLACING = "sync.replacing"
+        private const val KEY_PAUSED = "sync.paused"
         private const val KEY_HLC = "sync.hlc"
         private const val KEY_SEQ = "sync.seq"
         private const val KEY_CARD_AT = "sync.card_at"
         private const val KEY_CLEANUP_AT = "sync.cleanup_at"
+        private const val RECEIVED_PREFIX = "sync.received."
         private const val CURSOR_PREFIX = "sync.cursor."
         /** S5: не появлявшееся дольше устройство не блокирует очистку; надгробия старше удаляются (90 суток). */
         private const val STALE_MS = 90L * 24 * 60 * 60 * 1000

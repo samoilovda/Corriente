@@ -21,7 +21,11 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import com.corriente.data.db.entity.AccountKind
+import com.corriente.data.desktop.DesktopDatabase
 import com.corriente.data.model.Txn
+import com.corriente.data.repository.AccountRepository
+import com.corriente.data.sync.FileSyncFolder
+import com.corriente.data.sync.SyncEngine
 import com.corriente.money.CurrencyCode
 import com.corriente.money.Minor
 import com.corriente.money.Money
@@ -248,5 +252,66 @@ class DesktopUiTest {
         val t = txns().single() as Txn.Income
         assertEquals(incomeCategory.id, t.categoryId)
         assertEquals(1000L, t.amount.amount.raw)
+    }
+
+    @Test fun replaceWithBrokenBatchKeepsLocalData() = runBlocking {
+        val cash = account()
+        val folder = dir.resolve("sync")
+        folder.resolve("changes/phone").mkdirs()
+        folder.resolve("changes/phone/0000000001.json").writeText("{")
+        c.sync.setFolder(folder.path)
+        c.sync.join("ПК", replace = true)
+        assertEquals(cash, c.accounts.getById(cash.id))
+        assertTrue(!c.sync.isEnabled())
+    }
+
+    @Test fun editorWaitsForYenPrecision() {
+        val cash = account("JPY")
+        val yen = Money(Minor(1000), cash.currency)
+        val txn = runBlocking { c.txns.addExpense(cash.id, yen, null, java.time.LocalDate.now()) }
+        rule.setContent { MaterialTheme { EntryDialog(c, EntryRequest.Edit(txn)) {} } }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Сумма, JPY").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("amount").assertTextContains("1000")
+    }
+
+    @Test fun editingAfterConcurrentUpdateCannotOverwriteIt() {
+        val cash = account()
+        val amount = Money(Minor(1000), cash.currency)
+        val txn = runBlocking { c.txns.addExpense(cash.id, amount, null, java.time.LocalDate.now()) }
+        var closed = false
+        rule.setContent { MaterialTheme { EntryDialog(c, EntryRequest.Edit(txn)) { closed = true } } }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Сумма, RUB").fetchSemanticsNodes().isNotEmpty() }
+        runBlocking { c.txns.updateEntry(txn.id, cash.id, amount, null, txn.date, "изменено") }
+        rule.onNodeWithText("Сохранить").performClick()
+        rule.waitUntil(5_000) { closed || rule.onAllNodesWithText("Не удалось сохранить операцию").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("изменено", txns().single().note)
+        assertTrue(!closed)
+    }
+
+    @Test fun replaceRejectsPartialJournalAndAcceptsCompleteJournal() = runBlocking {
+        val local = account()
+        val folder = dir.resolve("sync")
+        c.sync.setFolder(folder.path)
+        val phone = DesktopDatabase.inMemory()
+        try {
+            val remote = AccountRepository(phone.accountDao()).create(
+                "Карта", local.currency, AccountKind.CARD, local.openingBalance, 0,
+            )
+            val engine = SyncEngine(phone, FileSyncFolder(folder))
+            engine.enable("Телефон", primary = true, baseline = true)
+            engine.sync()
+            val broken = folder.resolve("changes/${engine.deviceId()}/0000000002.json")
+            broken.writeText("{")
+            c.sync.join("ПК", replace = true)
+            assertEquals(local, c.accounts.getById(local.id))
+            assertEquals(null, c.accounts.getById(remote.id))
+            assertTrue(broken.delete())
+            c.sync.join("ПК", replace = true)
+            assertTrue(c.sync.isEnabled())
+            assertEquals(null, c.accounts.getById(local.id))
+            assertEquals(remote, c.accounts.getById(remote.id))
+        } finally {
+            phone.close()
+        }
     }
 }

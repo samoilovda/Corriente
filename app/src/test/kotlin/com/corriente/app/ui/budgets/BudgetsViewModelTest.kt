@@ -283,4 +283,17 @@ class BudgetsViewModelTest {
 
         assertEquals("2026-01-01", fakes.budgetDao.getById("b")!!.startsOn)
     }
+
+    @Test fun invalidPrecisionDoesNotSave() = runTest(dispatcher) {
+        val model = vm(Fakes().apply { seed() })
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+        model.startCreate()
+        model.setAmountText("1.234")
+        model.save()
+        advanceUntilIdle()
+        assertTrue(model.uiState.value.rows.isEmpty())
+        assertTrue(model.uiState.value.editor != null)
+        assertTrue(model.messages.value != null)
+    }
 }

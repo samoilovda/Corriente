@@ -107,4 +107,9 @@ class BackupValidateTest {
         val p = problems(payload(currencies = listOf(currency(), currency("USD")), recurrences = listOf(r)))
         assertEquals(BackupProblem.CurrencyMismatch(BackupEntity.RECURRENCE, "r", "USD", "RUB"), p.only<BackupProblem.CurrencyMismatch>())
     }
+
+    @Test fun topologicalOrderDoesNotDependOnDepth() {
+        val tree = listOf(category("a"), category("b", parent = "a"), category("c", parent = "b"))
+        assertEquals(tree, categoriesParentsFirst(tree.reversed()))
+    }
 }

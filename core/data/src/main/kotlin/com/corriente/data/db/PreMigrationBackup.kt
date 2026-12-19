@@ -2,6 +2,8 @@ package com.corriente.data.db
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.driver.AndroidSQLiteDriver
 import com.corriente.data.backup.namesToPrune
 import java.io.File
 import java.text.SimpleDateFormat
@@ -61,7 +63,7 @@ object PreMigrationBackup {
         val mains = dir.list()
             ?.filter { it.startsWith("$dbName.") && !it.endsWith("-wal") && !it.endsWith("-shm") }
             ?: emptyList()
-        namesToPrune(mains, KEEP).forEach { name ->
+        namesToPrune(mains.filterNot { it == mainCopy?.name }, KEEP - 1).forEach { name ->
             File(dir, name).delete()
             File(dir, "$name-wal").delete()
             File(dir, "$name-shm").delete()
@@ -112,9 +114,9 @@ object PreMigrationBackup {
      * @return true, если подмена выполнена.
      */
     fun applyPendingRestore(context: Context, dbName: String): Boolean =
-        applyPendingRestore(context.getDatabasePath(dbName))
+        applyPendingRestore(context.getDatabasePath(dbName), AndroidSQLiteDriver())
 
-    internal fun applyPendingRestore(dbFile: File): Boolean {
+    internal fun applyPendingRestore(dbFile: File, driver: SQLiteDriver? = null): Boolean {
         val dir = File(dbFile.parentFile, "pre-migration")
         val marker = File(dir, PENDING_MARKER)
         if (!marker.exists()) return false
@@ -125,15 +127,12 @@ object PreMigrationBackup {
             return false
         }
         // Выбранную копию забираем во временный файл до снимка текущей БД: снимок подрезает старые копии.
-        val staged = File(dbFile.path + ".restoring")
-        source.copyTo(staged, overwrite = true)
-        val stagedWal = File(source.path + "-wal").takeIf { it.exists() }
-            ?.let { it.copyTo(File(dbFile.path + ".restoring-wal"), overwrite = true) }
+        val staged = stageDatabaseCopy(source, dbFile, driver)
+        val stagedWal = File(staged.path + "-wal").takeIf { it.exists() }
         copyDatabaseFile(dbFile, "pre-restore-copy")
         File(dbFile.path + "-wal").delete()
         File(dbFile.path + "-shm").delete()
-        staged.copyTo(dbFile, overwrite = true)
-        staged.delete()
+        check(staged.renameTo(dbFile)) { "Cannot replace database" }
         stagedWal?.let { it.copyTo(File(dbFile.path + "-wal"), overwrite = true); it.delete() }
         marker.delete()
         return true

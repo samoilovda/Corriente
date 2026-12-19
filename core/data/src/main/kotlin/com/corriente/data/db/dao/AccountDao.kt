@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import com.corriente.data.db.entity.AccountEntity
 import kotlinx.coroutines.flow.Flow
@@ -51,4 +52,15 @@ interface AccountDao {
 
     @Query("DELETE FROM account")
     suspend fun deleteAll()
+}
+
+/** Проверка использования и смена валюты занимают одно соединение записи Room. */
+@Dao
+internal abstract class RoomAccountDao : AccountDao {
+    @Transaction
+    open suspend fun writeAccount(block: suspend () -> Unit) = block()
+}
+
+internal suspend fun AccountDao.writeAccount(block: suspend () -> Unit) {
+    if (this is RoomAccountDao) writeAccount(block) else block()
 }

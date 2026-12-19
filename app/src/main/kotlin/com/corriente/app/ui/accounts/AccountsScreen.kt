@@ -85,6 +85,7 @@ import com.corriente.app.ui.common.BackupReminderBanner
 import com.corriente.app.ui.common.rememberMessageSnackbarState
 import com.corriente.app.ui.common.groupItemShape
 import com.corriente.data.db.entity.AccountKind
+import com.corriente.money.Currency
 import com.corriente.money.CurrencyCode
 import com.corriente.money.Minor
 import com.corriente.money.Money
@@ -251,7 +252,7 @@ fun AccountsScreen(
     editor?.let { current ->
         AccountEditorDialog(
             editor = current,
-            activeCurrencies = state.activeCurrencies.map { it.code },
+            activeCurrencies = state.activeCurrencies,
             onDismiss = viewModel::closeEditor,
             onSave = viewModel::save,
             onArchive = { current.editingId?.let(viewModel::archive); viewModel.closeEditor() },
@@ -398,7 +399,7 @@ private fun accountSubtitle(kind: AccountKind, includeInTotal: Boolean): String 
 @Composable
 private fun AccountEditorDialog(
     editor: AccountEditor,
-    activeCurrencies: List<CurrencyCode>,
+    activeCurrencies: List<Currency>,
     onDismiss: () -> Unit,
     onSave: (AccountForm) -> Boolean,
     onArchive: () -> Unit,
@@ -407,10 +408,12 @@ private fun AccountEditorDialog(
 ) {
     var name by rememberSaveable(editor) { mutableStateOf(editor.name) }
     var currencyCode by rememberSaveable(editor) {
-        mutableStateOf((editor.currency ?: activeCurrencies.firstOrNull())?.code.orEmpty())
+        mutableStateOf((editor.currency ?: activeCurrencies.firstOrNull()?.code)?.code.orEmpty())
     }
     var kindName by rememberSaveable(editor) { mutableStateOf(editor.kind.name) }
     var openingBalance by rememberSaveable(editor) { mutableStateOf(editor.openingBalanceText) }
+    val currency = activeCurrencies.firstOrNull { it.code.code == currencyCode }
+    val amountError = !editor.currencyLocked && currency != null && openingBalanceMinor(openingBalance, currency) == null
     var includeInTotal by rememberSaveable(editor) { mutableStateOf(editor.includeInTotal) }
     var color by rememberSaveable(editor) { mutableIntStateOf(editor.color) }
     var icon by rememberSaveable(editor) { mutableStateOf(editor.icon) }
@@ -443,7 +446,7 @@ private fun AccountEditorDialog(
                 EnumDropdown(
                     label = stringResource(R.string.accounts_currency),
                     value = currencyCode,
-                    options = activeCurrencies.map { it.code },
+                    options = activeCurrencies.map { it.code.code },
                     enabled = !editor.currencyLocked,
                     onSelect = { currencyCode = it },
                 )
@@ -456,6 +459,8 @@ private fun AccountEditorDialog(
                 )
                 OutlinedTextField(
                     value = openingBalance,
+                    isError = amountError,
+                    supportingText = if (amountError) { { Text(stringResource(R.string.amount_invalid)) } } else null,
                     onValueChange = { openingBalance = it },
                     label = { Text(stringResource(R.string.accounts_opening_balance)) },
                     enabled = !editor.currencyLocked,
@@ -508,7 +513,7 @@ private fun AccountEditorDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = name.isNotBlank() && currencyCode.isNotBlank(),
+                enabled = name.isNotBlank() && currencyCode.isNotBlank() && !amountError,
                 onClick = {
                     onSave(
                         AccountForm(
@@ -594,6 +599,7 @@ private fun AdjustBalanceDialog(
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     val actual = remember(text, currency) { text.takeIf { hasAmountDigits(it) }?.let { openingBalanceMinor(it, currency) } }
+    val amountError = text.isNotBlank() && actual == null
     val signToggle = stringResource(R.string.adjust_sign_toggle)
     val delta = actual?.let { Money(it, currency.code) - target.balance } // I-3: через Money
     AlertDialog(
@@ -612,6 +618,8 @@ private fun AdjustBalanceDialog(
                     value = field,
                     onValueChange = { field = it },
                     label = { Text(stringResource(R.string.adjust_actual)) },
+                    isError = amountError,
+                    supportingText = if (amountError) { { Text(stringResource(R.string.amount_invalid)) } } else null,
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     // Не на каждой клавиатуре «Decimal» есть минус — знак меняется отдельной кнопкой.

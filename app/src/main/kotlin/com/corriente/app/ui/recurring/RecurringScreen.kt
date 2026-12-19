@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.corriente.app.R
 import com.corriente.app.corrienteContainer
+import com.corriente.app.ui.common.parseAmount
 import com.corriente.app.ui.common.rememberMessageSnackbarState
 import com.corriente.data.db.entity.RecurrenceRuleType
 import com.corriente.data.db.entity.TxnKind
@@ -223,9 +224,13 @@ fun RecurringScreen(
     }
 
     state.editor?.let { editor ->
+        val currencies by viewModel.editorCurrencies.collectAsState(emptyList())
+        val code = state.accounts.firstOrNull { it.id == editor.accountId }?.currency
+        val currency = currencies.firstOrNull { it.code == code }
         RecurringEditorDialog(
             editor = editor,
-            accounts = state.accounts.map { it.id to it.name },
+            amountError = currency != null && editor.amountText.isNotBlank() && parseAmount(editor.amountText, currency) == null,
+            accounts = recurringAccountOptions(state.accounts),
             categories = categoriesFor(editor.kind, state.categories).map { it.id to it.name },
             onKindChange = viewModel::setKind,
             onAccountChange = viewModel::setAccount,
@@ -283,6 +288,7 @@ private fun RecurringEditorDialog(
     onKindChange: (TxnKind) -> Unit,
     onAccountChange: (String) -> Unit,
     onCategoryChange: (String?) -> Unit,
+    amountError: Boolean,
     onAmountChange: (String) -> Unit,
     onNoteChange: (String) -> Unit,
     onRuleTypeChange: (RecurrenceRuleType) -> Unit,
@@ -317,17 +323,19 @@ private fun RecurringEditorDialog(
                 SimpleDropdown(
                     label = stringResource(R.string.recurring_account),
                     value = accounts.firstOrNull { it.first == editor.accountId }?.second.orEmpty(),
-                    options = accounts.map { it.second },
-                    onSelect = { label -> accounts.firstOrNull { it.second == label }?.let { onAccountChange(it.first) } },
+                    options = accounts,
+                    onSelect = onAccountChange,
                 )
                 SimpleDropdown(
                     label = stringResource(R.string.recurring_category),
                     value = categoryLabel(editor.categoryId),
-                    options = categoryOptions.map(categoryLabel),
-                    onSelect = { label -> onCategoryChange(categoryOptions.firstOrNull { categoryLabel(it) == label }) },
+                    options = categoryOptions.map { it to categoryLabel(it) },
+                    onSelect = onCategoryChange,
                 )
                 OutlinedTextField(
                     value = editor.amountText,
+                    isError = amountError,
+                    supportingText = if (amountError) { { Text(stringResource(R.string.amount_invalid)) } } else null,
                     onValueChange = onAmountChange,
                     label = { Text(stringResource(R.string.recurring_amount)) },
                     singleLine = true,
@@ -372,7 +380,7 @@ private fun RecurringEditorDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onSave, enabled = !editor.saving && editor.canSave) { Text(stringResource(R.string.save)) }
+            TextButton(onClick = onSave, enabled = !editor.saving && editor.canSave && !amountError) { Text(stringResource(R.string.save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
@@ -380,11 +388,11 @@ private fun RecurringEditorDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SimpleDropdown(
+private fun <T> SimpleDropdown(
     label: String,
     value: String,
-    options: List<String>,
-    onSelect: (String) -> Unit,
+    options: List<Pair<T, String>>,
+    onSelect: (T) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }) {
@@ -397,8 +405,8 @@ private fun SimpleDropdown(
             modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
         )
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            options.forEach { option ->
-                DropdownMenuItem(text = { Text(option) }, onClick = { onSelect(option); expanded = false })
+            options.forEach { (id, text) ->
+                DropdownMenuItem(text = { Text(text) }, onClick = { onSelect(id); expanded = false })
             }
         }
     }
