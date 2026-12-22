@@ -21,6 +21,7 @@ import com.corriente.data.sync.SyncOutboxEntity
 import com.corriente.money.CurrencyCode
 import com.corriente.money.Minor
 import com.corriente.money.Money
+import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -55,6 +56,8 @@ abstract class SyncHarness {
 
         suspend fun account(name: String = "Нал"): Account =
             accounts.create(name, rub, AccountKind.CASH, Money(Minor(0), rub), 0)
+
+        suspend fun anyAccount(): String = db.accountDao().observeAll().first().first().id
 
         suspend fun expense(accountId: String, minor: Long, category: String? = null): Txn =
             txns.addExpense(accountId, money(minor), category, today)

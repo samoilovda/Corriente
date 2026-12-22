@@ -484,15 +484,25 @@ class SyncEngine(
             if (readRow("category_redirect", change.pk) == null) redirects.remove(change.pk)
         }
 
+        // Строки, на которые никто не ссылается, удаляются первыми, а категории пачки до записи отдают свои имена: иначе
+        // пересозданная одноимённая категория или обмен именами выглядели бы как две одинаковые категории (§4).
+        val (leafDeletes, otherDeletes) = latest.filter { it.deleted && it.table != "category_redirect" }
+            .partition { it.table in LEAF_TABLES }
+        leafDeletes.forEach { applyDelete(it, counters) }
+        val releasedNames = releaseCategoryNames(latest.filter { it.table == "category" })
+
+        val parents = latest.filter { it.table == "category" }.associate { it.pk to it.row.str("parent_id") }
         latest.filter { !it.deleted }
-            .sortedWith(compareBy({ TABLE_ORDER.indexOf(it.table) }, { if (it.table == "category" && it.row.str("parent_id") != null) 1 else 0 }))
+            .sortedWith(compareBy({ TABLE_ORDER.indexOf(it.table) }, { if (it.table == "category") depth(it.pk, parents) else 0 }))
             .forEach { applyUpsert(it, redirects, counters) }
-        latest.filter { it.deleted && it.table != "category_redirect" }
+        otherDeletes
             .sortedByDescending { TABLE_ORDER.indexOf(it.table) }
             .forEach { applyDelete(it, counters) }
 
         // Перенаправление могло прийти раньше, чем конечная категория, — доделываем слияние, когда цепочка уже целиком здесь.
         sweepRedirectedCategories(redirects)
+        restoreCategoryNames(releasedNames, redirects)
+        flattenCategories()
         // T3: перенаправление категории могло свести два уже существующих бюджета в один ключ — доводим до одного.
         dedupeBudgets()
 
@@ -511,6 +521,68 @@ class SyncEngine(
             refused = counters.refused,
             newerSchemaDevices = newerSchema,
         )
+    }
+
+    /**
+     * Категории, которые пачка меняет или удаляет, на время применения получают заведомо свободное имя.
+     * @return id → прежнее имя. Оставшиеся без нового имени возвращает [restoreCategoryNames].
+     */
+    private suspend fun releaseCategoryNames(changes: List<RowChange>): Map<String, String> = changes.mapNotNull { change ->
+        if (!isNewer(change)) return@mapNotNull null
+        val name = readRow("category", change.pk).str("name") ?: return@mapNotNull null
+        sql.exec("UPDATE category SET name = ? WHERE id = ?", temporaryName(change.pk), change.pk)
+        change.pk to name
+    }.toMap()
+
+    /**
+     * Прежнее имя — категориям, которые пачка так и не переписала (удаление отклонено, правка отложена). Имя уже заняла
+     * другая категория — это обычное совпадение имён: одна категория, побеждает меньший id.
+     */
+    private suspend fun restoreCategoryNames(released: Map<String, String>, redirects: MutableMap<String, String>) {
+        for ((id, name) in released.toSortedMap()) {
+            val row = readRow("category", id) ?: continue
+            if (row.str("name") != temporaryName(id)) continue
+            val other = sql.query(
+                "SELECT id FROM category WHERE name = ? AND kind = ? AND id <> ?", name, row.str("kind"), id,
+            ) { it.getText(0) }.firstOrNull()
+            if (other == null) {
+                sql.exec("UPDATE category SET name = ? WHERE id = ?", name, id)
+                continue
+            }
+            val winner = minOf(id, other)
+            val loser = maxOf(id, other)
+            asLocalChange {
+                repointCategory(loser, winner)
+                sql.exec("DELETE FROM category WHERE id = ?", loser)
+                if (winner == id) sql.exec("UPDATE category SET name = ? WHERE id = ?", name, id)
+                sql.exec("INSERT OR REPLACE INTO category_redirect(from_id, into_id) VALUES (?, ?)", loser, winner)
+            }
+            redirects[loser] = winner
+        }
+    }
+
+    private fun temporaryName(id: String) = "${SyncTriggers.PK_SEPARATOR}$id"
+
+    /**
+     * Одна степень вложенности (T0.4): встречные перемещения на разных устройствах дают X → Y → Z или цикл. У лишней
+     * связи ребёнок поднимается наверх, каждый раз — с меньшим id: правило одинаковое на всех устройствах, а перемещений
+     * внутрь оно не делает, поэтому устройства сходятся.
+     */
+    private suspend fun flattenCategories() {
+        while (true) {
+            val nested = sql.query(
+                "SELECT c.id FROM category c JOIN category p ON p.id = c.parent_id WHERE p.parent_id IS NOT NULL ORDER BY c.id LIMIT 1",
+            ) { it.getText(0) }.firstOrNull() ?: return
+            asLocalChange { sql.exec("UPDATE category SET parent_id = NULL WHERE id = ?", nested) }
+        }
+    }
+
+    /** Родитель из той же пачки применяется раньше ребёнка, даже если он сам временно вложен (см. [flattenCategories]). */
+    private fun depth(id: String, parents: Map<String, String?>): Int {
+        val path = mutableSetOf(id)
+        var parent = parents[id]
+        while (parent != null && path.add(parent)) parent = parents[parent]
+        return path.size
     }
 
     private fun readSnapshot(device: String): SnapshotFile? =
@@ -615,8 +687,11 @@ class SyncEngine(
                 repointCategory(other, change.pk)
                 sql.exec("DELETE FROM category WHERE id = ?", other)
             }
-            writeRow("category", change.pk, row)
+            // Родителем могла быть как раз поглощённая категория.
+            val orphaned = row.str("parent_id") == other
+            writeRow("category", change.pk, if (orphaned) JsonObject(row + ("parent_id" to JsonNull)) else row)
             dao.setMeta(SyncRowMetaEntity("category", change.pk, change.hlc, deleted = false))
+            if (orphaned) rebroadcast("category", change.pk)
         } else {
             // Своя побеждает: чужую не вставляем; её операции переедут к нам по перенаправлению.
             // Надгробие под версией автора строки (у него она жива) рассылаем заново, как у бюджета: иначе у устройств,
@@ -886,6 +961,9 @@ class SyncEngine(
             "currency", "account", "category", "category_redirect", "import_batch",
             "txn", "budget", "recurrence", "import_alias", "app_setting",
         )
+
+        /** На строки этих таблиц никто не ссылается. */
+        private val LEAF_TABLES = setOf("txn", "budget", "recurrence", "import_alias", "app_setting")
 
         /** Ссылки строки: столбец → (таблица, столбец). Нет цели — изменение откладывается. */
         private val REFS: Map<String, List<Pair<String, Pair<String, String>>>> = mapOf(
