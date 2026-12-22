@@ -45,7 +45,8 @@ Needs JDK 17+ per README (CI uses 21), Android SDK (platform 37, build-tools 36)
 - Bump the version, add an explicit `Migration` in `AppDatabaseAndroid.kt` and append it to `ALL_MIGRATIONS`. Add the same migration on `SQLiteConnection` to `DESKTOP_MIGRATIONS` (`core/data-jvm/.../desktop/DesktopMigrations.kt`): the desktop does not compile `AppDatabaseAndroid.kt`, and without it an existing desktop database fails to open (`DesktopMigrationTest` checks the chain). `fallbackToDestructiveMigration` is forbidden (I-20, scanned).
 - Commit the generated `core/data/schemas/com.corriente.data.db.AppDatabase/<N>.json`.
 - Add a migration test in `AppDatabaseMigrationTest` (androidTest), then run `connectedCheck`.
-- A new row kind/field that older apps would misread: bump the version even if the migration is empty (precedent: 8→9 for `ADJUSTMENT`); old phone/desktop builds then refuse newer backups and sync files. Phone and desktop must be updated together.
+- `AppDatabase.DATA_VERSION` is what backups and sync files carry. Leave it alone when a migration only touches `sync_*` tables; raise it to `SCHEMA_VERSION` when data tables change.
+- A new row kind/field that older apps would misread: bump both versions even if the migration is empty (precedent: 8→9 for `ADJUSTMENT`); old phone/desktop builds then refuse newer backups and sync files. Phone and desktop must be updated together.
 - A migration that transforms data (not just adds structure) must also be mirrored in `BackupRepository.restorePayload` or restore must run the migration chain (I-21).
 - Check sync impact against `docs/SYNC_DESIGN.md` (I-22, I-26, I-27).
 - Device-local settings (`auto_backup.*`, `app_lock.*`, `recurrence.last_error.*`) must not enter backups.

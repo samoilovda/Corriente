@@ -55,19 +55,38 @@ class SyncEngine(
     suspend fun isPrimary(): Boolean = settings.get(KEY_PRIMARY) == "true"
 
     /**
-     * Включает синхронизацию. [baseline] — выложить все текущие строки (устройство, с которого синхронизация начинается):
-     * иначе данные, появившиеся до включения, никогда не попали бы в журнал (§6). [primary] — основное устройство (§10).
+     * Включает синхронизацию. [primary] — основное устройство (§10): его строки — точка отсчёта. [baseline] — выложить и
+     * всё своё содержимое (устройство, с которого синхронизация начинается, или «Объединить»); без него выкладывается
+     * только то, что пользователь мог завести сам до подключения (§6).
+     *
+     * Версии уже известных строк не меняются никогда: повторное включение не должно перекрыть более новые чужие правки.
      */
     suspend fun enable(name: String, primary: Boolean, baseline: Boolean) = db.writeTransaction {
-        val resuming = isEnabled() || settings.get(KEY_PAUSED) != null
+        // На паузе триггеры работают. Сборки до паузы выключали и их: что меняли без обмена, узнать нельзя.
+        val captured = isEnabled() || settings.get(KEY_PAUSED) != null
+        val known = sql.exists("SELECT 1 FROM sync_row_meta LIMIT 1")
         settings.delete(KEY_PAUSED)
-        if (settings.get(KEY_DEVICE_ID) == null) set(KEY_DEVICE_ID, UUID.randomUUID().toString())
+        val me = settings.get(KEY_DEVICE_ID)
+        // Нет нашей карточки — папку сменили или пересоздали: журнал в ней начинается с нуля.
+        val anotherFolder = known && me != null && folder.read(SyncPaths.device(me)) == null
+        if (anotherFolder) forgetJournal()
+        if (me == null || anotherFolder) set(KEY_DEVICE_ID, UUID.randomUUID().toString())
         set(KEY_DEVICE_NAME, name)
         set(KEY_PRIMARY, primary.toString())
+        if (!primary && (!known || anotherFolder)) set(KEY_JOINING, "true")
         dao.setState(SyncStateEntity(enabled = true))
-        // После отключения в очереди уже есть все локальные правки, включая удаления.
-        if (baseline && (primary || !resuming)) enqueueAll()
+        when {
+            !captured -> enqueueKnown(SyncOutboxEntity.OLDEST)
+            anotherFolder -> enqueueKnown(SyncOutboxEntity.KNOWN)
+        }
+        enqueueUnversioned(primary, everything = primary || baseline)
     }
+
+    /** Что этот идентификатор устройства успел написать и прочитать в общей папке. Версии строк остаются. */
+    private suspend fun forgetJournal() = sql.exec(
+        "DELETE FROM app_setting WHERE `key` GLOB ? OR `key` GLOB ? OR `key` IN (?, ?, ?)",
+        "$CURSOR_PREFIX*", "$RECEIVED_PREFIX*", KEY_SEQ, KEY_CARD_AT, KEY_CLEANUP_AT,
+    )
 
     suspend fun disable() {
         if (isEnabled()) set(KEY_PAUSED, "true")
@@ -101,8 +120,7 @@ class SyncEngine(
             "DELETE FROM account", "DELETE FROM import_batch", "DELETE FROM sync_row_meta", "DELETE FROM sync_deferred",
             "DELETE FROM sync_outbox",
         ).forEach { sql.exec(it) }
-        sql.exec("DELETE FROM app_setting WHERE `key` GLOB ? OR `key` IN (?, ?, ?)", "$CURSOR_PREFIX*", KEY_SEQ, KEY_CARD_AT, KEY_CLEANUP_AT)
-        sql.exec("DELETE FROM app_setting WHERE `key` GLOB ?", "$RECEIVED_PREFIX*")
+        forgetJournal()
         set(KEY_REPLACING, "true")
         // У других устройств мог остаться курсор для старого id: они пропустили бы пачки с повторными номерами.
         set(KEY_DEVICE_ID, UUID.randomUUID().toString())
@@ -115,6 +133,7 @@ class SyncEngine(
     /** Один обмен: выгрузить своё, применить чужое. */
     suspend fun sync(): Result {
         check(isEnabled()) { "sync is not enabled" }
+        db.writeTransaction { enqueueUnversionedRefs() }
         var exported = exportStep()
         var applied: Result? = null
         for (attempt in 1..IMPORT_ATTEMPTS) {
@@ -128,6 +147,7 @@ class SyncEngine(
         // W4: производные правки применения (перенос по перенаправлению, разрешение одноимённых, переразосланные строки)
         // выгружаются сразу — с версией момента, когда они сделаны. Иначе версию они получили бы только при следующем
         // обмене и перекрыли бы более новые правки других устройств, сделанные в промежутке.
+        db.writeTransaction { finishJoin() }
         exported += exportStep()
         val result = requireNotNull(applied).copy(exported = exported)
         // S5: карточка устройства «живая», даже если ничего не менялось, — иначе простаивающее устройство через 90 дней
@@ -175,7 +195,7 @@ class SyncEngine(
             val deletable = mine.filter { it.first <= safe }
             if (deletable.isNotEmpty()) {
                 // Снимок — до удаления: кому пачек не хватит, тот подключится через него.
-                val snapshot = SnapshotFile(schemaVersion = AppDatabase.SCHEMA_VERSION, deviceId = me, seq = seq, changes = snapshotChanges())
+                val snapshot = SnapshotFile(schemaVersion = AppDatabase.DATA_VERSION, deviceId = me, seq = seq, changes = snapshotChanges())
                 folder.write(SyncPaths.snapshot(me), syncJson.encodeToString(SnapshotFile.serializer(), snapshot).toByteArray())
                 deletable.forEach { (_, name) -> folder.delete("${SyncPaths.changesDir(me)}/$name") }
                 deleted = deletable.size
@@ -231,12 +251,12 @@ class SyncEngine(
         var clock = loadClock(me)
         val changes = pending.map { item ->
             clock = clock.tick(now())
-            val hlc = clock.encode()
             val row = readRow(item.tableName, item.pk)
+            val hlc = version(item, deleted = row == null, clock).encode()
             dao.setMeta(SyncRowMetaEntity(item.tableName, item.pk, hlc, deleted = row == null))
             RowChange(item.tableName, item.pk, hlc, deleted = row == null, row = row)
         }
-        val file = ChangeFile(schemaVersion = AppDatabase.SCHEMA_VERSION, deviceId = me, seq = seq, changes = changes)
+        val file = ChangeFile(schemaVersion = AppDatabase.DATA_VERSION, deviceId = me, seq = seq, changes = changes)
         folder.write(SyncPaths.changeFile(me, seq), syncJson.encodeToString(ChangeFile.serializer(), file).toByteArray())
         saveClock(clock)
         pending.forEach { dao.removeFromOutbox(it.tableName, it.pk) }
@@ -244,14 +264,71 @@ class SyncEngine(
         return changes.size
     }
 
-    /** Все строки синхронизируемых таблиц — в outbox (базовый снимок устройства, с которого начинается синхронизация). */
-    private suspend fun enqueueAll() {
-        SyncTriggers.TABLES.forEach { t ->
+    /**
+     * Версия выгружаемой строки: время самой правки ([SyncOutboxEntity.changedAt]), а не обмена, — правка, пролежавшая
+     * неделю без связи, не должна победить чужую вчерашнюю. Но всегда новее той версии строки, которую здесь видели.
+     */
+    private suspend fun version(item: SyncOutboxEntity, deleted: Boolean, clock: Hlc): Hlc {
+        val meta = dao.meta(item.tableName, item.pk)
+        val seen = meta?.let { Hlc.decode(it.hlc) }
+        if (seen != null && item.changedAt == SyncOutboxEntity.KNOWN && meta.deleted == deleted) return seen
+        val own = if (item.changedAt >= clock.wallMs) clock else Hlc(maxOf(item.changedAt, 0L), 0, clock.deviceId)
+        return if (seen == null || own > seen) own else seen.next(clock.deviceId)
+    }
+
+    /** Строки с уже известной версией (и надгробия) — ещё раз в outbox; уже ждущие выгрузки правки не трогаем. */
+    private suspend fun enqueueKnown(changedAt: Long) = sql.exec(
+        "INSERT OR IGNORE INTO sync_outbox(table_name, pk, changed_at) SELECT table_name, pk, ? FROM sync_row_meta", changedAt,
+    )
+
+    /**
+     * Строки без версии — данные, появившиеся до включения. У основного устройства они получают версию этого момента, у
+     * остальных — самую старую: для строки, которая в папке уже есть (типовая категория, валюта, настройка), чужая версия
+     * главнее. Неиспользуемые типовые категории подключающееся устройство не выкладывает вовсе ([finishJoin]).
+     */
+    private suspend fun enqueueUnversioned(primary: Boolean, everything: Boolean) {
+        SyncTriggers.TABLES.filter { everything || it.name !in setOf("currency", "app_setting") }.forEach { t ->
+            val pk = t.pkExpr(t.name)
+            val skip = if (t.name == "category" && !primary) " AND NOT ($UNUSED_SEED_CATEGORY)" else ""
             sql.exec(
-                "INSERT OR REPLACE INTO sync_outbox(table_name, pk) SELECT '${t.name}', ${t.pkExpr(t.name)} " +
-                    "FROM `${t.name}` WHERE ${t.extraWhen(t.name)}",
+                "INSERT OR IGNORE INTO sync_outbox(table_name, pk, changed_at) SELECT '${t.name}', $pk, ? FROM `${t.name}` " +
+                    "WHERE ${t.extraWhen(t.name)} AND NOT EXISTS ($HAS_META AND m.table_name = '${t.name}' AND m.pk = $pk)$skip",
+                if (primary) SyncOutboxEntity.NOW else SyncOutboxEntity.OLDEST,
             )
         }
+    }
+
+    /** Строка, на которую ссылаются, обязана быть в журнале: иначе у других устройств ссылка ждала бы её вечно. */
+    private suspend fun enqueueUnversionedRefs() = REFS.forEach { (table, refs) ->
+        refs.forEach { (column, target) ->
+            sql.exec(
+                "INSERT OR IGNORE INTO sync_outbox(table_name, pk, changed_at) SELECT DISTINCT '${target.first}', t.`$column`, ? " +
+                    "FROM `$table` t WHERE t.`$column` IS NOT NULL " +
+                    "AND NOT EXISTS ($HAS_META AND m.table_name = '${target.first}' AND m.pk = t.`$column`)",
+                SyncOutboxEntity.OLDEST,
+            )
+        }
+    }
+
+    /**
+     * Конец подключения: категории других устройств пришли — своих неиспользуемых типовых, которых в журнале нет (их
+     * удалили до начала синхронизации), здесь быть не должно. Удаление местное: другим сообщать не о чем.
+     */
+    private suspend fun finishJoin() {
+        if (settings.get(KEY_JOINING) == null) return
+        val received = sql.exists(
+            "SELECT 1 FROM sync_row_meta WHERE table_name = 'category' AND deleted = 0 AND substr(hlc, ?) <> ? LIMIT 1",
+            Hlc.DEVICE_ID_AT, requireNotNull(deviceId()),
+        )
+        if (!received) return
+        dao.setState(SyncStateEntity(enabled = true, applying = true))
+        sql.exec(
+            "DELETE FROM category WHERE $UNUSED_SEED_CATEGORY " +
+                "AND NOT EXISTS ($HAS_META AND m.table_name = 'category' AND m.pk = category.id) " +
+                "AND NOT EXISTS (SELECT 1 FROM sync_outbox o WHERE o.table_name = 'category' AND o.pk = category.id)",
+        )
+        dao.setState(SyncStateEntity(enabled = true, applying = false))
+        settings.delete(KEY_JOINING)
     }
 
     // ---------------------------------------------------------------- применение
@@ -290,7 +367,7 @@ class SyncEngine(
                 val snapshot = readSnapshot(device)?.takeIf { it.deviceId == device }
                 if (replacing && snapshot == null) throw SyncIntegrityException(emptyList())
                 if (snapshot != null && snapshot.seq > cursor) {
-                    if (snapshot.schemaVersion > AppDatabase.SCHEMA_VERSION || snapshot.formatVersion > ChangeFile.FORMAT_VERSION) {
+                    if (snapshot.schemaVersion > AppDatabase.DATA_VERSION || snapshot.formatVersion > ChangeFile.FORMAT_VERSION) {
                         newerSchema += device
                         continue
                     }
@@ -308,7 +385,7 @@ class SyncEngine(
                     if (replacing) throw SyncIntegrityException(emptyList())
                     break
                 }
-                if (file.schemaVersion > AppDatabase.SCHEMA_VERSION || file.formatVersion > ChangeFile.FORMAT_VERSION) {
+                if (file.schemaVersion > AppDatabase.DATA_VERSION || file.formatVersion > ChangeFile.FORMAT_VERSION) {
                     newerSchema += device
                     break
                 }
@@ -709,7 +786,7 @@ class SyncEngine(
         val info = DeviceInfo(
             deviceId = me,
             name = settings.get(KEY_DEVICE_NAME).orEmpty(),
-            schemaVersion = AppDatabase.SCHEMA_VERSION,
+            schemaVersion = AppDatabase.DATA_VERSION,
             lastSeq = settings.get(KEY_SEQ)?.toLongOrNull() ?: 0L,
             seen = seen,
             primary = isPrimary(),
@@ -733,6 +810,8 @@ class SyncEngine(
         const val KEY_PRIMARY = "sync.primary"
         private const val KEY_REPLACING = "sync.replacing"
         private const val KEY_PAUSED = "sync.paused"
+        /** Подключение не закончено: категории других устройств ещё не пришли ([finishJoin]). */
+        private const val KEY_JOINING = "sync.joining"
         private const val KEY_HLC = "sync.hlc"
         private const val KEY_SEQ = "sync.seq"
         private const val KEY_CARD_AT = "sync.card_at"
@@ -777,6 +856,14 @@ class SyncEngine(
                 "currency_code" to ("currency" to "code"),
             ),
         )
+
+        private const val HAS_META = "SELECT 1 FROM sync_row_meta m WHERE 1"
+
+        private const val UNUSED_SEED_CATEGORY =
+            "category.id GLOB 'seed-*' AND NOT EXISTS (SELECT 1 FROM txn t WHERE t.category_id = category.id) " +
+                "AND NOT EXISTS (SELECT 1 FROM budget b WHERE b.category_id = category.id) " +
+                "AND NOT EXISTS (SELECT 1 FROM recurrence r WHERE r.category_id = category.id) " +
+                "AND NOT EXISTS (SELECT 1 FROM category c WHERE c.parent_id = category.id)"
 
         /** Кто ссылается на строку таблицы: (таблица, столбец). Используемую строку удаление не трогает. */
         private val REFERENCED_BY: Map<String, List<Pair<String, String>>> = mapOf(

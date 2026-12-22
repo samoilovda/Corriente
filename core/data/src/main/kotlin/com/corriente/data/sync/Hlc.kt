@@ -37,6 +37,9 @@ data class Hlc(val wallMs: Long, val counter: Int, val deviceId: String) : Compa
         }
     }
 
+    /** Наименьшая версия устройства [deviceId] новее этой. */
+    fun next(deviceId: String): Hlc = copy(deviceId = deviceId).run { bump(wallMs) }
+
     private fun bump(wall: Long) = Hlc(wall, counter + 1, deviceId).checked()
 
     // Переполнение счётчика (миллион изменений в одну миллисекунду) — переходим на следующую миллисекунду.
@@ -44,6 +47,8 @@ data class Hlc(val wallMs: Long, val counter: Int, val deviceId: String) : Compa
 
     companion object {
         private const val SEPARATOR = '-'
+        /** С какого символа [encode] (счёт с 1, как в SQL) идёт id устройства. */
+        const val DEVICE_ID_AT = 22
         private const val MAX_WALL = 9_999_999_999_999L
         private const val MAX_COUNTER = 0xFFFFFF
 

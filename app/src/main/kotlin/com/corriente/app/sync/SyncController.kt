@@ -108,8 +108,7 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
         val engine = requireNotNull(engine()) { "folder not chosen" }
         val otherPrimary = withContext(Dispatchers.IO) { engine.otherPrimary() }
         if (otherPrimary != null) return@withLock otherPrimary
-        engine.enable(deviceName, primary = true, baseline = true)
-        runLocked(engine)
+        runLocked(engine) { engine.enable(deviceName, primary = true, baseline = true) }
         null
     }
 
@@ -129,8 +128,7 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
             }
             runLocked(engine, replaceWith = deviceName)
         } else {
-            engine.enable(deviceName, primary = false, baseline = mode == JoinMode.MERGE)
-            runLocked(engine)
+            runLocked(engine) { engine.enable(deviceName, primary = false, baseline = mode == JoinMode.MERGE) }
         }
     }
 
@@ -161,8 +159,14 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
 
     suspend fun ownDeviceId(): String? = engine()?.deviceId()
 
-    private suspend fun runLocked(engine: SyncEngine, replaceWith: String? = null): SyncError? = withContext(Dispatchers.IO) {
+    /** [enable] читает папку, поэтому и его ошибка («папка недоступна») попадает в статус. */
+    private suspend fun runLocked(
+        engine: SyncEngine,
+        replaceWith: String? = null,
+        enable: suspend () -> Unit = {},
+    ): SyncError? = withContext(Dispatchers.IO) {
         val outcome = runCatching {
+            enable()
             if (replaceWith == null) engine.sync() else db.writeTransaction {
                 engine.wipeLocalData()
                 engine.enable(replaceWith, primary = false, baseline = false)

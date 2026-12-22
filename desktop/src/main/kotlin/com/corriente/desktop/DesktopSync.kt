@@ -105,8 +105,7 @@ class DesktopSync(
         val engine = requireNotNull(engine())
         val otherPrimary = engine.otherPrimary()
         if (otherPrimary != null) return@withLock otherPrimary
-        engine.enable(name, primary = true, baseline = true)
-        runLocked(engine)
+        runLocked(engine) { engine.enable(name, primary = true, baseline = true) }
         null
     }
 
@@ -117,8 +116,7 @@ class DesktopSync(
             beforeReplace()
             runLocked(engine, replaceWith = name)
         } else {
-            engine.enable(name, primary = false, baseline = replace == false)
-            runLocked(engine)
+            runLocked(engine) { engine.enable(name, primary = false, baseline = replace == false) }
         }
     }
 
@@ -137,8 +135,10 @@ class DesktopSync(
         runCatching { engine.cleanup() }.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
     }
 
-    private suspend fun runLocked(engine: SyncEngine, replaceWith: String? = null): String? {
+    /** [enable] читает папку, поэтому и его ошибка («нет доступа») попадает в статус. */
+    private suspend fun runLocked(engine: SyncEngine, replaceWith: String? = null, enable: suspend () -> Unit = {}): String? {
         val outcome = runCatching {
+            enable()
             if (replaceWith == null) engine.sync() else db.writeTransaction {
                 engine.wipeLocalData()
                 engine.enable(replaceWith, primary = false, baseline = false)

@@ -66,6 +66,12 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         const val DB_NAME = "corriente.db"
         /** Единственный источник версии: аннотация [Database] и `BackupRepository` берут её отсюда. */
-        const val SCHEMA_VERSION = 9
+        const val SCHEMA_VERSION = 10
+
+        /**
+         * Версия содержимого — того, что уходит в бэкап и в общую папку синхронизации. Отстаёт от [SCHEMA_VERSION], если
+         * миграция трогала только служебные таблицы: поднимать её — значит заставить обновить все устройства сразу.
+         */
+        const val DATA_VERSION = 9
     }
 }

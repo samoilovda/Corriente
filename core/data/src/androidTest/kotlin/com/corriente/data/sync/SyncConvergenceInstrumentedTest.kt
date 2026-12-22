@@ -319,6 +319,8 @@ class SyncConvergenceInstrumentedTest {
         join(phone, tablet)
         val tabletEngine = SyncEngine(tablet.db, FileSyncFolder(folderRoot)) { 9_000_000_000_000L } // ~2255 год
         tablet.txns.addExpense(cash.id, Money(Minor(1), rub), null, LocalDate.of(2026, 10, 1))
+        // Время правки пишет триггер по часам SQLite — у этого устройства они тоже ушли вперёд.
+        tablet.db.openHelper.writableDatabase.execSQL("UPDATE sync_outbox SET changed_at = 9000000000000")
         tabletEngine.sync()
         phone.engine.sync()
         val hlc = phone.db.appSettingDao().get("sync.hlc")!!

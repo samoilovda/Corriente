@@ -155,8 +155,8 @@ class BackupRepository(private val db: AppDatabase) : BackupIo {
         // v2: category.import_batch_id (F1.5). v3: txn_fts (R2.1, не входит в бэкап — производный
         // кэш, I-9). v4: budget (R2.3). v5: recurrence (R2.4). v6: только данные — типовые
         // категории «из коробки», структура бэкапа не меняется. v7: только токенайзер txn_fts (A1.10).
-        // Версия формата бэкапа = версия схемы БД (A3.2) — один источник.
-        const val SCHEMA_VERSION = com.corriente.data.db.AppDatabase.SCHEMA_VERSION
+        // Версия формата бэкапа = версия содержимого БД (A3.2) — один источник. v10 — только журнал синхронизации.
+        const val SCHEMA_VERSION = com.corriente.data.db.AppDatabase.DATA_VERSION
 
         /**
          * A2.16: ключи `app_setting`, привязанные к этому устройству/установке, а не к данным пользователя:
