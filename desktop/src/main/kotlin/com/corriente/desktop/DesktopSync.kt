@@ -93,7 +93,11 @@ class DesktopSync(
 
     private suspend fun engine(): SyncEngine? = settings.get(KEY_FOLDER)?.let { SyncEngine(db, FileSyncFolder(File(it))) }
 
-    suspend fun setFolder(path: String) = settings.set(AppSettingEntity(KEY_FOLDER, path))
+    /** Папку создаём только здесь, по выбору пользователя: позже её отсутствие — «нет доступа», а не чистый лист. */
+    suspend fun setFolder(path: String) {
+        File(path).mkdirs()
+        settings.set(AppSettingEntity(KEY_FOLDER, path))
+    }
 
     suspend fun devices(): List<DeviceInfo> = runCatching { engine()?.devices() }.getOrNull().orEmpty()
 
@@ -103,9 +107,9 @@ class DesktopSync(
 
     internal suspend fun startHere(name: String): DeviceInfo? = mutex.withLock {
         val engine = requireNotNull(engine())
-        val otherPrimary = engine.otherPrimary()
-        if (otherPrimary != null) return@withLock otherPrimary
-        runLocked(engine) { engine.enable(name, primary = true, baseline = true) }
+        val otherPrimary = runCatching { engine.otherPrimary() }
+        otherPrimary.getOrNull()?.let { return@withLock it }
+        runLocked(engine) { otherPrimary.getOrThrow(); engine.enable(name, primary = true, baseline = true) }
         null
     }
 

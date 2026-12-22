@@ -106,9 +106,9 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
     /** «Начать синхронизацию с этого устройства» или вернуть карточку основного устройства из папки. */
     internal suspend fun startHere(deviceName: String): DeviceInfo? = mutex.withLock {
         val engine = requireNotNull(engine()) { "folder not chosen" }
-        val otherPrimary = withContext(Dispatchers.IO) { engine.otherPrimary() }
-        if (otherPrimary != null) return@withLock otherPrimary
-        runLocked(engine) { engine.enable(deviceName, primary = true, baseline = true) }
+        val otherPrimary = withContext(Dispatchers.IO) { runCatching { engine.otherPrimary() } }
+        otherPrimary.getOrNull()?.let { return@withLock it }
+        runLocked(engine) { otherPrimary.getOrThrow(); engine.enable(deviceName, primary = true, baseline = true) }
         null
     }
 
