@@ -58,4 +58,24 @@ class RecurrenceMaterializerTest {
         assertEquals(0, RecurrenceMaterializer.materializeDue(february, recurrences, txns, "[авто]"))
         assertEquals(2, txns.observeAll().first().size)
     }
+
+    // Ревизия 22.12, №5: дата правила пришла с чужой правкой прежней, а операцию этой даты уже удалили.
+    @Test
+    fun `удалённая операция не создаётся заново, дата правила сдвигается`() = runTest {
+        val usd = CurrencyCode("USD")
+        val accountDao = FakeAccountDao()
+        accountDao.insert(AccountEntity("card", "Карта", "USD", AccountKind.CARD, 0, 0))
+        val txnDao = FakeTxnDao()
+        val txns = TxnRepository(txnDao, accountDao)
+        val recurrences = RecurrenceRepository(FakeRecurrenceDao(), txnDao)
+        val january = LocalDate.of(2026, 1, 31)
+        val rule = recurrences.create(
+            kind = TxnKind.EXPENSE, accountId = "card", categoryId = null, amount = Money(Minor(100), usd),
+            note = null, rule = RecurrenceRule.DayOfMonth(31), startsOn = january,
+        )
+        val deleted = recurrenceTxnId(rule.id, january)
+        assertEquals(0, RecurrenceMaterializer.materializeDue(january, recurrences, txns, "[авто]", wasDeleted = { it == deleted }))
+        assertEquals(emptyList<Txn>(), txns.observeAll().first())
+        assertEquals(LocalDate.of(2026, 2, 28), recurrences.getById(rule.id)?.nextRunOn)
+    }
 }
