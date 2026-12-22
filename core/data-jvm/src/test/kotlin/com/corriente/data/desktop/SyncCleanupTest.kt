@@ -215,10 +215,11 @@ class SyncCleanupTest {
         val gone = a.txns.observeAll().first().single()
         a.txns.deleteById(gone.id)
         a.engine.sync()
-        repeat(2) { now += 91 * day; a.engine.cleanup() }
+        // между очистками есть новые операции — каждая переписывает снимок
+        repeat(3) { now += 91 * day; a.addExpense(cash.id, 5); a.engine.sync(); a.engine.cleanup() }
         assertTrue(a.files().size <= 1)
         assertSame(listOf(a, b))
-        assertTrue(b.txns.observeAll().first().isEmpty())
+        assertEquals(null, b.txns.getById(gone.id))
     }
 
     @Test
