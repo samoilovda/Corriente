@@ -3,9 +3,10 @@ package com.corriente.app.applock
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
-import com.corriente.app.AppContainer
+import com.corriente.data.applock.AppLockSettings
 import com.corriente.data.applock.shouldPromptForUnlock
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -30,7 +31,7 @@ import kotlinx.coroutines.launch
  * [Activity.isChangingConfigurations] и гасит ровно один следующий повторный запрос.
  */
 class AppLockCoordinator(
-    private val container: AppContainer,
+    private val settings: () -> AppLockSettings,
     private val scope: CoroutineScope,
     private val now: () -> Long = System::currentTimeMillis,
 ) : Application.ActivityLifecycleCallbacks {
@@ -46,35 +47,47 @@ class AppLockCoordinator(
     private val _locked = MutableStateFlow<Boolean?>(null)
     val locked: StateFlow<Boolean?> = _locked
 
-    override fun onActivityStarted(activity: Activity) {
+    /** Проверка «спрашивать ли», начатая при возврате на экран; успешная разблокировка её отменяет. */
+    private var decision: Job? = null
+
+    override fun onActivityStarted(activity: Activity) = started()
+
+    override fun onActivityStopped(activity: Activity) = stopped(activity.isChangingConfigurations)
+
+    internal fun started() {
         if (startedCount == 0) {
             if (pendingConfigChangeRestart) {
                 pendingConfigChangeRestart = false
             } else {
                 _locked.value = null
-                scope.launch {
-                    val config = container.appLockSettings.current()
-                    _locked.value = shouldPromptForUnlock(config.mode, config.lastActiveAtMs, now())
+                decision?.cancel()
+                decision = scope.launch {
+                    val config = settings().current()
+                    val prompt = shouldPromptForUnlock(config.mode, config.lastActiveAtMs, now())
+                    // Экран PIN системы мог вернуть успех раньше, чем прочитались настройки: тогда уже открыто.
+                    _locked.compareAndSet(null, prompt)
                 }
             }
         }
         startedCount++
     }
 
-    override fun onActivityStopped(activity: Activity) {
-        if (activity.isChangingConfigurations) pendingConfigChangeRestart = true
+    internal fun stopped(changingConfigurations: Boolean) {
+        if (changingConfigurations) pendingConfigChangeRestart = true
         startedCount = (startedCount - 1).coerceAtLeast(0)
         // A3.9: момент, когда приложение ушло в фон (не поворот) — от него считается «5 минут в фоне».
-        if (startedCount == 0 && !activity.isChangingConfigurations) {
+        // Только для открытого приложения: запертое (или ещё не решившее) временем активности не считается.
+        if (startedCount == 0 && !changingConfigurations && _locked.value == false) {
             val leftAt = now()
-            scope.launch { container.appLockSettings.recordBackground(leftAt) }
+            scope.launch { settings().recordBackground(leftAt) }
         }
     }
 
     /** Зовётся после успешного прохождения биометрии/PIN — открывает контент и запоминает время. */
     fun onUnlocked() {
+        decision?.cancel()
         _locked.value = false
-        scope.launch { container.appLockSettings.recordUnlock(now()) }
+        scope.launch { settings().recordUnlock(now()) }
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
