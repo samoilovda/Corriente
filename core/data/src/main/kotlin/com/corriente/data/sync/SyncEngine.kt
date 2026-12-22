@@ -84,8 +84,8 @@ class SyncEngine(
 
     /** Что этот идентификатор устройства успел написать и прочитать в общей папке. Версии строк остаются. */
     private suspend fun forgetJournal() = sql.exec(
-        "DELETE FROM app_setting WHERE `key` GLOB ? OR `key` GLOB ? OR `key` IN (?, ?, ?)",
-        "$CURSOR_PREFIX*", "$RECEIVED_PREFIX*", KEY_SEQ, KEY_CARD_AT, KEY_CLEANUP_AT,
+        "DELETE FROM app_setting WHERE `key` GLOB ? OR `key` GLOB ? OR `key` IN (?, ?, ?, ?, ?)",
+        "$CURSOR_PREFIX*", "$RECEIVED_PREFIX*", KEY_SEQ, KEY_SEQ_OPEN, KEY_SNAPSHOT_SEQ, KEY_CARD_AT, KEY_CLEANUP_AT,
     )
 
     suspend fun disable() {
@@ -133,6 +133,7 @@ class SyncEngine(
     /** Один обмен: выгрузить своё, применить чужое. */
     suspend fun sync(): Result {
         check(isEnabled()) { "sync is not enabled" }
+        closeJournalGaps()
         db.writeTransaction { enqueueUnversionedRefs() }
         var exported = exportStep()
         var applied: Result? = null
@@ -197,6 +198,7 @@ class SyncEngine(
                 // Снимок — до удаления: кому пачек не хватит, тот подключится через него.
                 val snapshot = SnapshotFile(schemaVersion = AppDatabase.DATA_VERSION, deviceId = me, seq = seq, changes = snapshotChanges())
                 folder.write(SyncPaths.snapshot(me), syncJson.encodeToString(SnapshotFile.serializer(), snapshot).toByteArray())
+                set(KEY_SNAPSHOT_SEQ, seq.toString())
                 deletable.forEach { (_, name) -> folder.delete("${SyncPaths.changesDir(me)}/$name") }
                 deleted = deletable.size
             }
@@ -230,15 +232,18 @@ class SyncEngine(
     /**
      * W5: выгрузка в две транзакции. Номер пачки сначала фиксируется в БД (своя транзакция), потом пишется файл. Если
      * вторая транзакция откатится уже после записи файла (ошибка, процесс убит), номер всё равно занят: следующая
-     * выгрузка возьмёт новый, а не перезапишет файл, который другие устройства, возможно, уже применили. Пропуск номера
-     * безопасен — чтение идёт по существующим файлам.
+     * выгрузка возьмёт новый, а не перезапишет файл, который другие устройства, возможно, уже применили. Номер, на который
+     * файл так и не записался, заполняет [closeJournalGaps]: получатели подтверждают только непрерывный журнал.
      */
     private suspend fun exportStep(): Int {
         val seq = db.writeTransaction {
             if (dao.outbox().isEmpty()) {
                 null
             } else {
-                ((settings.get(KEY_SEQ)?.toLongOrNull() ?: 0L) + 1).also { set(KEY_SEQ, it.toString()) }
+                ((settings.get(KEY_SEQ)?.toLongOrNull() ?: 0L) + 1).also {
+                    set(KEY_SEQ, it.toString())
+                    set(KEY_SEQ_OPEN, it.toString())
+                }
             }
         } ?: return 0
         return db.writeTransaction { export(seq) }
@@ -260,9 +265,51 @@ class SyncEngine(
         folder.write(SyncPaths.changeFile(me, seq), syncJson.encodeToString(ChangeFile.serializer(), file).toByteArray())
         saveClock(clock)
         pending.forEach { dao.removeFromOutbox(it.tableName, it.pk) }
+        settings.delete(KEY_SEQ_OPEN)
         writeDeviceInfo(me)
         return changes.size
     }
+
+    /**
+     * Свой журнал в папке обязан быть непрерывным: иначе получатели держат курсор перед пропуском, «Заменить» отказывает, а
+     * очистка стоит. Номер, занятый неудачной выгрузкой, получает пустую пачку — её правки ещё в outbox. Если файла нет по
+     * другой причине (пропуск от прежней сборки, файл удалили из папки), что в нём было, неизвестно: вдобавок
+     * выкладываем все известные строки под их прежними версиями.
+     */
+    private suspend fun closeJournalGaps() {
+        val me = requireNotNull(deviceId())
+        val last = settings.get(KEY_SEQ)?.toLongOrNull() ?: return
+        val present = folder.list(SyncPaths.changesDir(me)).mapNotNull(SyncPaths::seqOf).toSet()
+        settings.get(KEY_SEQ_OPEN)?.toLongOrNull()?.let { open ->
+            if (open !in present || readBatch(me, open) == null) writeEmptyBatch(me, open)
+            settings.delete(KEY_SEQ_OPEN)
+            return closeJournalGaps()
+        }
+        if ((1..last).all { it in present }) return
+        val cleanedUpTo = snapshotSeq(me)
+        val missing = (cleanedUpTo + 1..last).filter { it !in present }
+        if (missing.isEmpty()) return
+        db.writeTransaction { enqueueKnown(SyncOutboxEntity.KNOWN) }
+        missing.forEach { writeEmptyBatch(me, it) }
+    }
+
+    /** По какой номер свои пачки заменяет снимок (очистка их удалила); 0 — снимка нет. */
+    private suspend fun snapshotSeq(me: String): Long {
+        if (SyncPaths.snapshot(me).substringAfter('/') !in folder.list(SyncPaths.SNAPSHOTS)) return 0
+        settings.get(KEY_SNAPSHOT_SEQ)?.toLongOrNull()?.let { return it }
+        return (readSnapshot(me)?.seq ?: 0).also { set(KEY_SNAPSHOT_SEQ, it.toString()) }
+    }
+
+    private fun writeEmptyBatch(me: String, seq: Long) {
+        val file = ChangeFile(schemaVersion = AppDatabase.DATA_VERSION, deviceId = me, seq = seq, changes = emptyList())
+        folder.write(SyncPaths.changeFile(me, seq), syncJson.encodeToString(ChangeFile.serializer(), file).toByteArray())
+    }
+
+    /** Пачка [seq] устройства [device]; null — файла нет, он недописан или не тот. */
+    private fun readBatch(device: String, seq: Long, name: String = SyncPaths.changeFile(device, seq).substringAfterLast('/')): ChangeFile? =
+        folder.read("${SyncPaths.changesDir(device)}/$name")
+            ?.let { runCatching { syncJson.decodeFromString(ChangeFile.serializer(), it.decodeToString()) }.getOrNull() }
+            ?.takeIf { it.deviceId == device && it.seq == seq }
 
     /**
      * Версия выгружаемой строки: время самой правки ([SyncOutboxEntity.changedAt]), а не обмена, — правка, пролежавшая
@@ -379,9 +426,8 @@ class SyncEngine(
             for ((seq, name) in all) {
                 if (seq <= last || seq in received) continue
                 // Битый/недописанный файл — дальше этого устройства пока не идём (порядок важен).
-                val bytes = folder.read("${SyncPaths.changesDir(device)}/$name")
-                val file = bytes?.let { runCatching { syncJson.decodeFromString(ChangeFile.serializer(), it.decodeToString()) }.getOrNull() }
-                if (file == null || file.deviceId != device || file.seq != seq) {
+                val file = readBatch(device, seq, name)
+                if (file == null) {
                     if (replacing) throw SyncIntegrityException(emptyList())
                     break
                 }
@@ -814,6 +860,10 @@ class SyncEngine(
         private const val KEY_JOINING = "sync.joining"
         private const val KEY_HLC = "sync.hlc"
         private const val KEY_SEQ = "sync.seq"
+        /** Номер, занятый начатой выгрузкой: пока ключ есть, файл мог не записаться ([closeJournalGaps]). */
+        private const val KEY_SEQ_OPEN = "sync.seq_open"
+        /** [SnapshotFile.seq] своего снимка — чтобы не читать его ради одного числа. */
+        private const val KEY_SNAPSHOT_SEQ = "sync.snapshot_seq"
         private const val KEY_CARD_AT = "sync.card_at"
         private const val KEY_CLEANUP_AT = "sync.cleanup_at"
         private const val RECEIVED_PREFIX = "sync.received."

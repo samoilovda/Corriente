@@ -14,6 +14,7 @@ import com.corriente.data.repository.CategoryRepository
 import com.corriente.data.repository.TxnRepository
 import com.corriente.data.sync.FileSyncFolder
 import com.corriente.data.sync.SyncEngine
+import com.corriente.data.sync.SyncFolder
 import com.corriente.money.CurrencyCode
 import com.corriente.money.Minor
 import com.corriente.money.Money
@@ -47,9 +48,16 @@ class SyncCleanupTest {
     private val opened = mutableListOf<AppDatabase>()
     private lateinit var root: File
 
+    /** Папка глазами устройства, до которого Syncthing ещё не донёс [hidden]. */
+    private class LateFolder(private val real: SyncFolder, val hidden: MutableSet<String> = mutableSetOf()) : SyncFolder by real {
+        override fun list(dir: String) = real.list(dir).filter { "$dir/$it" !in hidden }
+        override fun read(path: String) = if (path in hidden) null else real.read(path)
+    }
+
     private inner class Device(val name: String) {
         val db: AppDatabase = DesktopDatabase.inMemory().also { opened += it }
-        val engine = SyncEngine(db, FileSyncFolder(root)) { now }
+        val folder = LateFolder(FileSyncFolder(root))
+        val engine = SyncEngine(db, folder) { now }
         val accounts = AccountRepository(db.accountDao())
         val categories = CategoryRepository(db.categoryDao())
         val txns = TxnRepository(db.txnDao(), db.accountDao())
@@ -231,16 +239,15 @@ class SyncCleanupTest {
         val cash = a.accounts.create("Нал", rub, AccountKind.CASH, Money(Minor(0), rub), 0)
         a.join(true); b.join(false)
         a.addExpense(cash.id, 11)
-        val late = File(root, "changes/${a.id}/${a.files().last()}")
-        val bytes = late.readBytes()
-        assertTrue(late.delete())
+        val late = "changes/${a.id}/${a.files().last()}"
+        assertTrue(b.folder.hidden.add(late))
         a.addExpense(cash.id, 12)
         now += day
         b.engine.sync()
         val seen = b.engine.devices().single { it.deviceId == b.id }.seen[a.id]
         assertEquals(1, b.txns.observeAll().first().size)
         assertEquals("3", b.db.appSettingDao().get("sync.received.${a.id}"))
-        late.writeBytes(bytes)
+        assertTrue(b.folder.hidden.remove(late))
         b.engine.sync()
         assertEquals(2, b.txns.observeAll().first().size)
         assertEquals(1L, seen)
