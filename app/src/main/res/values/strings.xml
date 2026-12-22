@@ -549,6 +549,7 @@
     <string name="sync_off">Off</string>
     <string name="sync_never">No exchange yet</string>
     <string name="sync_last_run">Last exchange with the folder: %1$s</string>
+    <string name="sync_restored_from_copy">The database was restored from a copy, so sync is off: syncing would bring back everything that changed after the copy. To keep the restored data, start sync again in a new empty folder. To take the shared data, join and choose “Replace”.</string>
     <string name="sync_error_folder">The shared folder is not accessible — check that it is still there, or pick it again (turn sync off first).</string>
     <string name="sync_error_integrity">Changes from other devices were not applied: the data would have failed the integrity check. Nothing is damaged; try again later or contact the developer.</string>
     <string name="sync_error_other">Exchange failed: %1$s</string>

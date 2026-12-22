@@ -66,6 +66,10 @@ class SyncEngine(
         val captured = isEnabled() || settings.get(KEY_PAUSED) != null
         val known = sql.exists("SELECT 1 FROM sync_row_meta LIMIT 1")
         settings.delete(KEY_PAUSED)
+        // Карточка прежнего id ещё 90 дней удерживала бы очистку у остальных.
+        retiredIds().forEach { folder.delete(SyncPaths.device(it)) }
+        settings.delete(KEY_RETIRED_IDS)
+        settings.delete(KEY_RESTORED)
         val me = settings.get(KEY_DEVICE_ID)
         // Нет нашей карточки — папку сменили или пересоздали: журнал в ней начинается с нуля.
         val anotherFolder = known && me != null && folder.read(SyncPaths.device(me)) == null
@@ -81,6 +85,9 @@ class SyncEngine(
         }
         enqueueUnversioned(primary, everything = primary || baseline)
     }
+
+    /** Прежние id этого устройства — до возврата к копии БД. Их карточки в папке — не другие устройства. */
+    private suspend fun retiredIds(): List<String> = settings.get(KEY_RETIRED_IDS).orEmpty().split(',').filter { it.isNotEmpty() }
 
     /** Что этот идентификатор устройства успел написать и прочитать в общей папке. Версии строк остаются. */
     private suspend fun forgetJournal() = sql.exec(
@@ -102,7 +109,8 @@ class SyncEngine(
     /** Основное устройство в папке, кроме этого устройства. */
     suspend fun otherPrimary(): DeviceInfo? {
         val me = deviceId()
-        return devices().firstOrNull { it.primary && it.deviceId != me }
+        val retired = retiredIds()
+        return devices().firstOrNull { it.primary && it.deviceId != me && it.deviceId !in retired }
     }
 
     /**
@@ -926,6 +934,10 @@ class SyncEngine(
         const val KEY_DEVICE_ID = "sync.device_id"
         const val KEY_DEVICE_NAME = "sync.device_name"
         const val KEY_PRIMARY = "sync.primary"
+        /** id через запятую, под которыми устройство писало в папку до возврата к копии БД. */
+        internal const val KEY_RETIRED_IDS = "sync.retired_ids"
+        /** Базу вернули к копии, и синхронизация из-за этого выключена — пояснение на экране. */
+        const val KEY_RESTORED = "sync.restored"
         private const val KEY_REPLACING = "sync.replacing"
         private const val KEY_PAUSED = "sync.paused"
         /** Подключение не закончено: категории других устройств ещё не пришли ([finishJoin]). */

@@ -32,8 +32,9 @@ data class SyncStatus(
     val deferred: Int = 0,
     /** Имена устройств, чьи данные новее схемы этого приложения. */
     val newerSchemaDevices: List<String> = emptyList(),
-) {
-}
+    /** Базу вернули к копии, поэтому синхронизация выключена. */
+    val restoredFromCopy: Boolean = false,
+)
 
 sealed interface SyncError {
     data object FolderUnavailable : SyncError
@@ -69,9 +70,9 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
         db.syncDao().observeState(),
         combine(settings.observe(KEY_TREE), settings.observe(SyncEngine.KEY_DEVICE_NAME), settings.observe(SyncEngine.KEY_PRIMARY)) { t, n, p -> Triple(t, n, p) },
         combine(settings.observe(KEY_LAST_RUN), settings.observe(KEY_LAST_ERROR), settings.observe(KEY_LAST_APPLIED)) { r, e, a -> Triple(r, e, a) },
-        settings.observe(KEY_NEWER),
+        combine(settings.observe(KEY_NEWER), settings.observe(SyncEngine.KEY_RESTORED)) { n, r -> n to r },
         db.syncDao().observeDeferredCount(),
-    ) { state, (tree, name, primary), (run, error, applied), newer, deferred ->
+    ) { state, (tree, name, primary), (run, error, applied), (newer, restored), deferred ->
         SyncStatus(
             enabled = state?.enabled == true,
             primary = primary == "true",
@@ -82,6 +83,7 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
             lastApplied = applied?.toIntOrNull() ?: 0,
             deferred = deferred,
             newerSchemaDevices = newer?.split('\n')?.filter { it.isNotBlank() }.orEmpty(),
+            restoredFromCopy = restored != null,
         )
     }
 

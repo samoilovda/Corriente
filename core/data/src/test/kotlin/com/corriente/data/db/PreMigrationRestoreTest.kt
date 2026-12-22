@@ -84,4 +84,23 @@ class PreMigrationRestoreTest {
         assertTrue(rollback.exists())
         assertEquals(3, PreMigrationBackup.listCopies(db).size)
     }
+
+    // Ревизия 22.12, №15: раньше исключение вылетало при каждом запуске, а метка оставалась.
+    @Test
+    fun unusableCopyLeavesCurrentDatabaseAndClearsMarker() {
+        val db = dbFile()
+        copy(db, "v5", "20260101-100000", "garbage")
+        assertTrue(PreMigrationBackup.stageRestore(db, "corriente.db.v5.20260101-100000"))
+        // как штатный драйвер Android: повреждённый файл удаляется при открытии
+        val driver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                File(fileName).delete()
+                throw IllegalStateException("file is not a database")
+            }
+        }
+        assertFalse(PreMigrationBackup.applyPendingRestore(db, driver))
+        assertEquals("live", db.readText())
+        assertFalse(File(db.path + ".restoring").exists())
+        assertFalse(PreMigrationBackup.applyPendingRestore(db, driver))
+    }
 }

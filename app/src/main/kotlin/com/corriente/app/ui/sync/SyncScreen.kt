@@ -98,6 +98,9 @@ fun SyncScreen(onBack: () -> Unit, viewModel: SyncViewModel = viewModel(factory 
             }
 
             if (!status.enabled) {
+                if (status.restoredFromCopy) {
+                    Text(stringResource(R.string.sync_restored_from_copy), modifier = Modifier.padding(horizontal = 16.dp))
+                }
                 status.lastError?.let { Text(syncErrorText(it), color = MaterialTheme.colorScheme.error) }
                 NotEnabledBody(
                     name = name,
