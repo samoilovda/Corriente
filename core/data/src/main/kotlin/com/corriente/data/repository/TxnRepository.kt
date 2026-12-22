@@ -227,9 +227,32 @@ class TxnRepository(
         toAmount: Money,
         date: LocalDate,
         note: String?,
+    ): Txn = editTransfer(
+        requireNotNull(txnDao.getById(id)) { "Transaction $id not found" },
+        fromAccountId, fromAmount, toAccountId, toAmount, date, note,
+    )
+
+    /** Записывает правку, только если перевод совпадает со снимком, с которого открыли форму. */
+    suspend fun updateTransfer(
+        expected: Txn.Transfer,
+        fromAccountId: String,
+        fromAmount: Money,
+        toAccountId: String,
+        toAmount: Money,
+        date: LocalDate,
+        note: String?,
+    ): Txn = editTransfer(expected.toEntity(), fromAccountId, fromAmount, toAccountId, toAmount, date, note)
+
+    private suspend fun editTransfer(
+        existing: TxnEntity,
+        fromAccountId: String,
+        fromAmount: Money,
+        toAccountId: String,
+        toAmount: Money,
+        date: LocalDate,
+        note: String?,
     ): Txn {
-        val existing = requireNotNull(txnDao.getById(id)) { "Transaction $id not found" }
-        require(existing.kind == TxnKind.TRANSFER) { "$id is not a transfer" }
+        require(existing.kind == TxnKind.TRANSFER) { "${existing.id} is not a transfer" }
         val updated = existing.copy(
             accountId = fromAccountId,
             amountMinor = fromAmount.amount.raw,
@@ -239,10 +262,9 @@ class TxnRepository(
             toCurrencyCode = toAmount.currency.code,
             date = date.toString(),
             note = note,
-            updatedAt = System.currentTimeMillis(),
+            updatedAt = nextEditTime(existing),
         )
-        validate(updated)
-        txnDao.update(updated)
+        if (!txnDao.updateIfUnchanged(existing, updated) { validate(updated) }) throw EntryChangedException()
         return updated.toDomain()
     }
 

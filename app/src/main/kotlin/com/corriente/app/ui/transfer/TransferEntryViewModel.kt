@@ -122,21 +122,34 @@ class TransferEntryViewModel(
     val pendingUndo: StateFlow<Txn?> = _pendingUndo
     private var undoJob: Job? = null
 
+    /** Перевод, каким он был при заполнении формы: запись сверяется с ним (правка могла прийти с другого устройства). */
+    private var openedTransfer: Txn.Transfer? = null
+
     init {
         if (editingTxnId != null) {
-            viewModelScope.launch {
-                val existing = txns.getById(editingTxnId) as? Txn.Transfer ?: return@launch
-                val fromCur = currencies.getByCode(existing.fromAmount.currency) ?: fallback(existing.fromAmount.currency)
-                val toCur = currencies.getByCode(existing.toAmount.currency) ?: fallback(existing.toAmount.currency)
-                form.value = Form(
-                    fromAccountId = existing.fromAccountId,
-                    toAccountId = existing.toAccountId,
-                    fromAmountText = AmountInput.fromMinor(existing.fromAmount.amount, fromCur).displayText(),
-                    toAmountText = AmountInput.fromMinor(existing.toAmount.amount, toCur).displayText(),
-                    date = existing.date,
-                    note = existing.note.orEmpty(),
-                )
-            }
+            viewModelScope.launch { load(txns.getById(editingTxnId) as? Txn.Transfer ?: return@launch) }
+        }
+    }
+
+    private suspend fun load(existing: Txn.Transfer) {
+        val fromCur = currencies.getByCode(existing.fromAmount.currency) ?: fallback(existing.fromAmount.currency)
+        val toCur = currencies.getByCode(existing.toAmount.currency) ?: fallback(existing.toAmount.currency)
+        openedTransfer = existing
+        form.value = Form(
+            fromAccountId = existing.fromAccountId,
+            toAccountId = existing.toAccountId,
+            fromAmountText = AmountInput.fromMinor(existing.fromAmount.amount, fromCur).displayText(),
+            toAmountText = AmountInput.fromMinor(existing.toAmount.amount, toCur).displayText(),
+            date = existing.date,
+            note = existing.note.orEmpty(),
+        )
+    }
+
+    /** Актуальная версия перевода вместо правок формы — после отказа из-за чужой правки. */
+    fun reloadEditing() {
+        val id = editingTxnId ?: return
+        launchWrite(onError = { uiMessage(R.string.txn_entry_error_reload) }, onSuccess = ::consumeMessage, key = "reload") {
+            load(requireNotNull(txns.getById(id) as? Txn.Transfer))
         }
     }
 
@@ -237,11 +250,18 @@ class TransferEntryViewModel(
         }
         if (!claimed) return false
         launchWrite(
-            onError = { form.update { f -> f.copy(saving = false) }; uiMessage(R.string.transfer_error_save) },
+            onError = { error ->
+                form.update { f -> f.copy(saving = false) }
+                uiMessage(
+                    if (error is TxnRepository.EntryChangedException) R.string.txn_entry_conflict_title
+                    else R.string.transfer_error_save,
+                )
+            },
             onSuccess = { _finished.value = true },
         ) {
             if (editingTxnId != null) {
-                txns.updateTransfer(editingTxnId, s.fromAccountId!!, fromMoney, s.toAccountId!!, toMoney, s.date, note)
+                val expected = openedTransfer ?: throw TxnRepository.EntryChangedException()
+                txns.updateTransfer(expected, s.fromAccountId!!, fromMoney, s.toAccountId!!, toMoney, s.date, note)
             } else {
                 txns.addTransfer(s.fromAccountId!!, fromMoney, s.toAccountId!!, toMoney, s.date, note)
             }

@@ -1,5 +1,9 @@
 package com.corriente.app.ui.transfer
 
+import com.corriente.money.Money
+import com.corriente.money.Minor
+import com.corriente.money.CurrencyCode
+import com.corriente.app.R
 import com.corriente.app.ui.accounts.FakeAccountDao
 import com.corriente.app.ui.currencies.FakeCurrencyDao
 import com.corriente.app.ui.txnentry.FakeTxnDao
@@ -335,5 +339,40 @@ class TransferEntryViewModelTest {
             assertNull(model.uiState.value.fromMinor)
             assertTrue(!model.uiState.value.canSave)
         }
+    }
+
+    // Ревизия 22.12, №6: пока форма открыта, сумму исправили на другом устройстве.
+    @Test
+    fun `сохранение не затирает пришедшую тем временем правку перевода`() = runTest(dispatcher) {
+        val fakes = Fakes().apply { seed() }
+        val repo = TxnRepository(fakes.txnDao, fakes.accountDao)
+        val rub = CurrencyCode("RUB")
+        fun money(minor: Long) = Money(Minor(minor), rub)
+        val transfer = repo.addTransfer("rub1", money(100_00), "rub2", money(100_00), today)
+        val model = vm(fakes, editingTxnId = transfer.id)
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+        repo.updateTransfer(transfer.id, "rub1", money(150_00), "rub2", money(150_00), today, null)
+
+        model.setNote("заметка")
+        advanceUntilIdle()
+        model.save()
+        advanceUntilIdle()
+        assertEquals(150_00L, fakes.txnDao.rows.value.single().amountMinor)
+        assertFalse(model.finished.value)
+        assertFalse(model.uiState.value.saving)
+        assertEquals(R.string.txn_entry_conflict_title, model.messages.value?.resId)
+
+        model.reloadEditing()
+        advanceUntilIdle()
+        assertNull(model.messages.value)
+        assertEquals("150", model.uiState.value.fromAmountText)
+        model.setNote("заметка")
+        advanceUntilIdle()
+        model.save()
+        advanceUntilIdle()
+        assertTrue(model.finished.value)
+        assertEquals(150_00L, fakes.txnDao.rows.value.single().amountMinor)
+        assertEquals("заметка", fakes.txnDao.rows.value.single().note)
     }
 }
