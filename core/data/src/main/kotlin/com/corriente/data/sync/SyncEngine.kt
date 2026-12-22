@@ -42,7 +42,7 @@ class SyncEngine(
     )
 
     /** Итог очистки папки (S5, docs/SYNC_DESIGN.md §7). */
-    data class CleanupResult(val deletedFiles: Int = 0, val removedTombstones: Int = 0)
+    data class CleanupResult(val deletedFiles: Int = 0)
 
     private val dao = db.syncDao()
     private val settings = db.appSettingDao()
@@ -160,7 +160,8 @@ class SyncEngine(
 
     /**
      * Очистка папки по кнопке (S5): сначала обычный обмен, затем — снимок этого устройства и удаление его пачек, которые
-     * уже применили все остальные (кроме не появлявшихся больше 90 дней), и надгробий старше 90 дней.
+     * уже применили все остальные (кроме не появлявшихся больше 90 дней). Надгробия остаются навсегда: они крошечные, а
+     * устройство, вернувшееся через полгода, иначе не узнало бы об удалениях и своей правкой воскресило бы строку у всех.
      */
     suspend fun cleanup(): CleanupResult {
         sync()
@@ -204,12 +205,8 @@ class SyncEngine(
             }
         }
 
-        // Надгробия старше 90 дней (по времени HLC) больше не нужны.
-        val cutoff = String.format(java.util.Locale.ROOT, "%013d", maxOf(0L, now() - STALE_MS))
-        val oldTombstones = sql.query("SELECT COUNT(*) FROM sync_row_meta WHERE deleted = 1 AND hlc < ?", cutoff) { it.getLong(0) }.single()
-        if (oldTombstones > 0) sql.exec("DELETE FROM sync_row_meta WHERE deleted = 1 AND hlc < ?", cutoff)
         writeDeviceInfo(me)
-        return CleanupResult(deleted, oldTombstones.toInt())
+        return CleanupResult(deleted)
     }
 
     /** Всё состояние с версиями. Строки, ждущие выгрузки (`sync_outbox`), не входят — они уйдут обычной пачкой после [seq]. */
@@ -943,7 +940,7 @@ class SyncEngine(
         private const val KEY_CLEANUP_AT = "sync.cleanup_at"
         private const val RECEIVED_PREFIX = "sync.received."
         private const val CURSOR_PREFIX = "sync.cursor."
-        /** S5: не появлявшееся дольше устройство не блокирует очистку; надгробия старше удаляются (90 суток). */
+        /** S5: не появлявшееся дольше устройство не блокирует очистку (90 суток). */
         private const val STALE_MS = 90L * 24 * 60 * 60 * 1000
         /** Автоочистка — не чаще раза в сутки и только когда своих пачек больше порога. */
         private const val CLEANUP_INTERVAL_MS = 24L * 60 * 60 * 1000

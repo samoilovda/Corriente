@@ -204,6 +204,23 @@ class SyncCleanupTest {
         assertEquals(6, c.txns.observeAll().first().size)
     }
 
+    // Ревизия 22.12, №9: удаление, сделанное, пока устройства не было полгода.
+    @Test
+    fun deviceAbsentForHalfAYearLearnsAboutDeletions() = runBlocking {
+        val a = Device("a"); val b = Device("b")
+        val cash = a.accounts.create("Нал", rub, AccountKind.CASH, Money(Minor(0), rub), 0)
+        a.join(primary = true); b.join(primary = false)
+        a.addExpense(cash.id, 100)
+        b.engine.sync()
+        val gone = a.txns.observeAll().first().single()
+        a.txns.deleteById(gone.id)
+        a.engine.sync()
+        repeat(2) { now += 91 * day; a.engine.cleanup() }
+        assertTrue(a.files().size <= 1)
+        assertSame(listOf(a, b))
+        assertTrue(b.txns.observeAll().first().isEmpty())
+    }
+
     @Test
     fun randomOperationsWithRandomCleanupsConverge() = runBlocking {
         for (seed in 1..(System.getenv("SYNC_CLEANUP_SEEDS")?.toIntOrNull() ?: 8)) {
