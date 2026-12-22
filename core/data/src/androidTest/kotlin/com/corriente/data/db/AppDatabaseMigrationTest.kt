@@ -311,6 +311,31 @@ class AppDatabaseMigrationTest {
         db.close()
     }
 
+    // Ревизия 22.12, №4: время правки в очереди выгрузки; ждавшее выгрузки и версии строк на месте.
+    @Test
+    fun migration9to10KeepsPendingChangesAndRecordsEditTime() {
+        helper.createDatabase(testDbName, 9).apply {
+            com.corriente.data.sync.SyncTriggers.createStatements(withTime = false).forEach(::execSQL)
+            execSQL("INSERT INTO sync_state(id, enabled, applying) VALUES (1, 1, 0)")
+            execSQL("INSERT INTO currency(code, minor_units, display_scale, symbol, is_active, display_order) VALUES ('RUB', 2, 2, '₽', 1, 0)")
+            execSQL("INSERT INTO sync_row_meta(table_name, pk, hlc, deleted) VALUES ('txn', 't', '1700000000000-000000-x', 1)")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate(testDbName, 10, true, AppDatabase.MIGRATION_9_10)
+        db.execSQL("INSERT INTO currency(code, minor_units, display_scale, symbol, is_active, display_order) VALUES ('USD', 2, 2, '$', 1, 0)")
+        db.execSQL("UPDATE currency SET symbol = 'US$' WHERE code = 'USD'")
+        db.query("SELECT pk, changed_at FROM sync_outbox ORDER BY pk").use { c ->
+            assertEquals(2, c.count)
+            c.moveToFirst()
+            assertEquals("RUB", c.getString(0))
+            assertEquals(com.corriente.data.sync.SyncOutboxEntity.NOW, c.getLong(1))
+            c.moveToNext()
+            assertEquals(true, kotlin.math.abs(System.currentTimeMillis() - c.getLong(1)) < 60_000)
+        }
+        db.query("SELECT COUNT(*) FROM sync_row_meta").use { c -> c.moveToFirst(); assertEquals(1, c.getInt(0)) }
+        db.close()
+    }
+
     // S1 синхронизации: служебные таблицы + триггеры; пока sync_state пуст, триггеры ничего не пишут.
     @Test
     fun migration7to8AddsSyncTablesAndSilentTriggers() {

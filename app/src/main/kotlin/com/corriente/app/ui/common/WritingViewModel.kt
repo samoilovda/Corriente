@@ -3,6 +3,10 @@ package com.corriente.app.ui.common
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.corriente.app.R
+import com.corriente.money.AmountParse
+import com.corriente.money.Currency
+import com.corriente.money.Minor
+import com.corriente.money.StrictAmountParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,14 +34,11 @@ fun uiMessage(resId: Int, vararg args: Any): UiMessage = UiMessage(resId, args.t
  */
 class InvalidInputException(val ui: UiMessage) : Exception()
 
-/**
- * Положительна ли сумма в тексте поля. Не зависит от валюты (для валюты без дробной части «0.5» проверит
- * ViewModel уже при сохранении) — нужна, чтобы кнопка «Сохранить» была неактивна на пустой/нулевой сумме.
- */
-fun amountTextIsPositive(text: String): Boolean {
-    val probe = com.corriente.money.Currency(com.corriente.money.CurrencyCode("XXX"), minorUnits = 2, displayScale = 2, symbol = "¤")
-    return (com.corriente.money.AmountInput.fromText(text, probe).toMinorOrNull(probe)?.raw ?: 0L) > 0L
-}
+/** Отсекает пустое поле и ноль. Формат и точность проверяются по настоящей валюте в [parseAmount]. */
+fun amountTextIsPositive(text: String): Boolean = text.any { it in '1'..'9' }
+
+internal fun parseAmount(text: String, currency: Currency): Minor? =
+    (StrictAmountParser.parse(text, currency) as? AmountParse.Value)?.minor
 
 /**
  * База для ViewModel, которые пишут в репозитории (F0.2). Любая запись идёт через [launchWrite]:

@@ -96,6 +96,7 @@ fun SyncScreen(c: DesktopContainer) {
             }) { Text("Выбрать папку") }
         }
 
+        status.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (!status.enabled) {
             OutlinedTextField(name, { name = it }, label = { Text("Имя компьютера") }, placeholder = { Text(c.sync.defaultDeviceName) }, singleLine = true)
             Button(enabled = status.folder != null && !busy, onClick = ::requestJoin) { Text("Подключиться к синхронизации") }
@@ -116,7 +117,6 @@ fun SyncScreen(c: DesktopContainer) {
                 status.lastRunAt?.let { "Последний обмен: " + SimpleDateFormat("dd.MM HH:mm", Locale.ROOT).format(Date(it)) }
                     ?: "Обмена ещё не было",
             )
-            status.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (status.newerSchema) {
                 Text("На другом устройстве более новая версия Corriente — обновите программу здесь.", color = MaterialTheme.colorScheme.error)
             }

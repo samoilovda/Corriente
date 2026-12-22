@@ -26,12 +26,25 @@ data class SyncStateEntity(
  * Что изменилось локально с последней выгрузки: (таблица, ключ). Содержимое строки берётся в момент выгрузки, поэтому
  * несколько правок одной строки схлопываются в одну запись (`INSERT OR REPLACE` в триггере). Строки нет в таблице —
  * значит, её удалили (выгружается надгробие).
+ *
+ * [changedAt] — когда правку сделали (мс): версия строки при выгрузке не новее этого времени, даже если обмен долго не
+ * шёл. Служебные значения — [NOW], [OLDEST], [KNOWN].
  */
 @Entity(tableName = "sync_outbox", primaryKeys = ["table_name", "pk"])
 data class SyncOutboxEntity(
     @ColumnInfo(name = "table_name") val tableName: String,
     val pk: String,
-)
+    @ColumnInfo(name = "changed_at", defaultValue = "$NOW") val changedAt: Long = NOW,
+) {
+    companion object {
+        /** Версия момента выгрузки: больше любого настоящего времени. */
+        const val NOW = 9_999_999_999_999L
+        /** Время правки неизвестно или она служебная: уступает любой чужой правке новее той, что здесь видели. */
+        const val OLDEST = 1L
+        /** Строку не правили: выложить ещё раз под уже известной версией. */
+        const val KNOWN = 0L
+    }
+}
 
 /**
  * Версия каждой синхронизированной строки (HLC, [Hlc.encode]) и надгробие удалённой (`deleted = 1`, данные строки не
@@ -68,12 +81,17 @@ data class SyncDeferredEntity(
     val payload: String,
 )
 
+// После отключения обмена триггеры продолжают отмечать правки для следующего «Объединить».
+// Экраны, планировщик и движок видят обмен выключенным до снятия локальной паузы.
+private const val SYNC_STATUS = "SELECT id, enabled AND NOT EXISTS " +
+    "(SELECT 1 FROM app_setting WHERE `key` = 'sync.paused') AS enabled, applying FROM sync_state WHERE id = 1"
+
 @Dao
 interface SyncDao {
-    @Query("SELECT * FROM sync_state WHERE id = 1")
+    @Query(SYNC_STATUS)
     suspend fun state(): SyncStateEntity?
 
-    @Query("SELECT * FROM sync_state WHERE id = 1")
+    @Query(SYNC_STATUS)
     fun observeState(): kotlinx.coroutines.flow.Flow<SyncStateEntity?>
 
     /** Сколько локальных изменений ждёт выгрузки — по нему планировщик ставит обмен после записи. */

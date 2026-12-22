@@ -25,17 +25,22 @@ private val NEVER = ReminderInfo(warn = false, daysAgo = null)
 /**
  * Плашка «Последний бэкап: N дней назад» (R1.5) — на «Настройках» и «Счетах». Пропадает сама,
  * как только `shouldWarnAboutBackup` перестаёт быть true (успешный бэкап обновляет
- * `auto_backup.last_run_at`, эта плашка подписана на тот же Flow, отдельного события не нужно).
+ * `auto_backup.last_success_at`, эта плашка подписана на тот же Flow, отдельного события не нужно).
  */
 @Composable
 fun BackupReminderBanner(onClick: () -> Unit) {
     val container = corrienteContainer()
     val info by produceState(initialValue = NEVER) {
-        combine(container.autoBackupSettings.config, container.txnRepository.observeCount()) { config, count ->
+        combine(
+            container.autoBackupSettings.config,
+            container.database.appSettingDao().observe("auto_backup.last_success_at"),
+            container.txnRepository.observeCount(),
+        ) { config, success, count ->
+            val lastSuccess = success?.toLongOrNull() ?: config.lastRunAt?.takeIf { config.lastResult == "ok" }
             val now = System.currentTimeMillis()
             ReminderInfo(
-                warn = shouldWarnAboutBackup(config.lastRunAt, config.enabled, count, now),
-                daysAgo = config.lastRunAt?.let { (now - it) / (24 * 60 * 60 * 1000) },
+                warn = shouldWarnAboutBackup(lastSuccess, config.enabled, count, now),
+                daysAgo = lastSuccess?.let { (now - it) / (24 * 60 * 60 * 1000) },
             )
         }.collect { value = it }
     }

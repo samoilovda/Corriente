@@ -134,7 +134,7 @@ class BackupRepository(private val db: AppDatabase) : BackupIo {
             // бэкапа с хотя бы одной импортированной операцией падало SQLITE_CONSTRAINT_FOREIGNKEY).
             db.currencyDao().insertAll(payload.currencies.map { it.toEntity() })
             payload.accounts.forEach { db.accountDao().insert(it.toEntity()) }
-            payload.categories.forEach { db.categoryDao().insert(it.toEntity()) }
+            categoriesParentsFirst(payload.categories).forEach { db.categoryDao().insert(it.toEntity()) }
             payload.importBatches.forEach { db.importBatchDao().insert(it.toEntity()) }
             db.txnDao().insertAll(payload.transactions.map { it.toEntity() })
             payload.importAliases.forEach { db.importAliasDao().upsert(it.toEntity()) }
@@ -155,8 +155,8 @@ class BackupRepository(private val db: AppDatabase) : BackupIo {
         // v2: category.import_batch_id (F1.5). v3: txn_fts (R2.1, не входит в бэкап — производный
         // кэш, I-9). v4: budget (R2.3). v5: recurrence (R2.4). v6: только данные — типовые
         // категории «из коробки», структура бэкапа не меняется. v7: только токенайзер txn_fts (A1.10).
-        // Версия формата бэкапа = версия схемы БД (A3.2) — один источник.
-        const val SCHEMA_VERSION = com.corriente.data.db.AppDatabase.SCHEMA_VERSION
+        // Версия формата бэкапа = версия содержимого БД (A3.2) — один источник. v10 — только журнал синхронизации.
+        const val SCHEMA_VERSION = com.corriente.data.db.AppDatabase.DATA_VERSION
 
         /**
          * A2.16: ключи `app_setting`, привязанные к этому устройству/установке, а не к данным пользователя:
@@ -414,6 +414,18 @@ internal fun AccountEntity.toBackup() = AccountBackup(
 internal fun AccountBackup.toEntity() = AccountEntity(
     id, name, currencyCode, AccountKind.valueOf(kind), openingBalanceMinor, color, icon, displayOrder, isArchived, includeInTotal,
 )
+
+/** Порядок показа из файла не гарантирует, что родитель уже вставлен (внешний ключ SQLite). */
+internal fun categoriesParentsFirst(categories: List<CategoryBackup>): List<CategoryBackup> {
+    val children = categories.groupBy { it.parentId }
+    val ordered = children[null].orEmpty().toMutableList()
+    var index = 0
+    while (index < ordered.size) {
+        ordered.addAll(children[ordered[index++].id].orEmpty())
+    }
+    require(ordered.size == categories.size)
+    return ordered
+}
 
 internal fun CategoryEntity.toBackup() = CategoryBackup(
     id, name, kind.name, parentId, color, icon, origin.name, displayOrder, isArchived, importBatchId,

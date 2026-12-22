@@ -65,11 +65,12 @@ import java.time.LocalDate
  */
 @Composable
 fun EntryDialog(c: DesktopContainer, request: EntryRequest, onDone: () -> Unit) {
-    val editing = (request as? EntryRequest.Edit)?.txn
+    val editing = remember { (request as? EntryRequest.Edit)?.txn }
     val accounts by c.accounts.observeActive().collectAsState(emptyList())
     val categories by c.categories.observeActive().collectAsState(emptyList())
     val currencies by c.currencies.observeAll().collectAsState(emptyList())
     val scope = rememberCoroutineScope()
+    val byCode = currencies.associateBy { it.code }
 
     var income by remember { mutableStateOf(editing is Txn.Income || (request as? EntryRequest.New)?.income == true) }
     var accountId by remember {
@@ -107,13 +108,13 @@ fun EntryDialog(c: DesktopContainer, request: EntryRequest, onDone: () -> Unit) 
     // Счёт по умолчанию — первый активный; сумма при правке — из операции в валюте её счёта.
     LaunchedEffect(accounts, currencies) {
         if (accountId == null) accountId = accounts.firstOrNull()?.id
-        if (editing != null && amountText.isEmpty()) {
+        if (editing != null && initialAmountText.isEmpty()) {
             val money = when (editing) {
                 is Txn.Expense -> editing.amount
                 is Txn.Income -> editing.amount
                 is Txn.Transfer, is Txn.Adjustment -> null
             }
-            val currency = money?.let { currencyOf(it.currency, currencies.associateBy { c -> c.code.code }) }
+            val currency = money?.let { byCode[it.currency] }
             if (money != null && currency != null) {
                 amountText = AmountInput.fromMinor(money.amount, currency).displayText()
                 initialAmountText = amountText
@@ -122,7 +123,8 @@ fun EntryDialog(c: DesktopContainer, request: EntryRequest, onDone: () -> Unit) 
     }
 
     val account = accounts.firstOrNull { it.id == accountId }
-    val currency = account?.let { currencyOf(it.currency, currencies.associateBy { c -> c.code.code }) }
+    val currency = account?.let { byCode[it.currency] }
+    val amountReady = currency != null && (editing == null || initialAmountText.isNotEmpty())
     val kind = if (income) CategoryKind.INCOME else CategoryKind.EXPENSE
     val choices = categories.filter { it.kind == kind }
 
@@ -134,8 +136,8 @@ fun EntryDialog(c: DesktopContainer, request: EntryRequest, onDone: () -> Unit) 
     }
 
     fun save() {
-        if (saving) return
-        val cur = currency ?: return run { error = "Выберите счёт" }
+        if (saving || !amountReady) return
+        val cur = currency
         // U01/U13: тот же строгий разбор, что у фильтра на Android — лишние знаки и мусор не обрезаются молча.
         val minor = when (val parsed = StrictAmountParser.parse(amountText, cur)) {
             is AmountParse.Value -> parsed.minor
@@ -158,8 +160,8 @@ fun EntryDialog(c: DesktopContainer, request: EntryRequest, onDone: () -> Unit) 
         scope.launch {
             runCatching {
                 when {
-                    editing != null -> c.txns.updateEntry(
-                        editing.id, account.id, money, cat, date, text,
+                    editing != null -> c.txns.updateEntryWithUndo(
+                        editing, account.id, money, cat, date, text,
                         kind = if (income) TxnKind.INCOME else TxnKind.EXPENSE,
                     )
                     income -> c.txns.addIncome(account.id, money, cat, date, text)
@@ -170,7 +172,7 @@ fun EntryDialog(c: DesktopContainer, request: EntryRequest, onDone: () -> Unit) 
     }
 
     val amountFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { amountFocus.requestFocus() } }
+    LaunchedEffect(amountReady) { if (amountReady) runCatching { amountFocus.requestFocus() } }
 
     if (confirmDiscard) {
         AlertDialog(
@@ -210,6 +212,7 @@ fun EntryDialog(c: DesktopContainer, request: EntryRequest, onDone: () -> Unit) 
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = amountText,
+                        enabled = amountReady,
                         onValueChange = { v -> amountText = v.filter { it.isDigit() || it == '.' || it == ',' }; error = null },
                         label = { Text("Сумма${currency?.let { ", ${it.code.code}" }.orEmpty()}") },
                         singleLine = true,
@@ -220,7 +223,7 @@ fun EntryDialog(c: DesktopContainer, request: EntryRequest, onDone: () -> Unit) 
                         accountId = it
                         // Валюта меняется вместе со счётом — вводимая сумма пересобирается под точность новой валюты.
                         val newCurrency = accounts.firstOrNull { a -> a.id == it }
-                            ?.let { a -> currencyOf(a.currency, currencies.associateBy { c -> c.code.code }) }
+                            ?.let { a -> byCode[a.currency] }
                         if (newCurrency != null) amountText = AmountInput.fromText(amountText, newCurrency).displayText()
                     }
                 }
@@ -258,7 +261,7 @@ fun EntryDialog(c: DesktopContainer, request: EntryRequest, onDone: () -> Unit) 
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
-        confirmButton = { TextButton(onClick = ::save, enabled = !saving) { Text("Сохранить") } },
+        confirmButton = { TextButton(onClick = ::save, enabled = amountReady && !saving) { Text("Сохранить") } },
         dismissButton = {
             Row {
                 if (editing != null) {

@@ -99,7 +99,8 @@ class AccountsViewModelTest {
         assertEquals(Minor(123456), openingBalanceMinor("1234,56", rub))
         assertEquals(Minor(-50000), openingBalanceMinor("-500", rub))
         assertEquals(Minor(0), openingBalanceMinor("", rub))
-        assertEquals(Minor(500), openingBalanceMinor("500.99", clp)) // CLP: дробная часть отбрасывается
+        assertEquals(Minor(500), openingBalanceMinor("500", clp))
+        assertNull(openingBalanceMinor("500.99", clp)) // CLP: неверная точность запрещает запись
     }
 
     @Test
@@ -519,7 +520,7 @@ class AccountsViewModelTest {
 
         assertFalse(vm.saveAdjust("-"))
         assertFalse(vm.saveAdjust("abc"))
-        assertEquals(-5_000L, openingBalanceMinor("−50", rub).raw)
+        assertEquals(-5_000L, requireNotNull(openingBalanceMinor("−50", rub)).raw)
         assertTrue(txnRepository.observeAll().first().isEmpty())
     }
 
@@ -541,5 +542,25 @@ class AccountsViewModelTest {
         assertEquals(1, txnRepository.observeAll().first().filterIsInstance<Txn.Adjustment>().size)
         assertEquals(1_000_000L, activeRows(vm).single().balance!!.amount.raw)
         assertTrue(vm.writing.value.isEmpty())
+    }
+
+    @Test fun malformedBalanceIsNeverWritten() = runTest(dispatcher) {
+        val (vm, _, _) = build()
+        backgroundScope.observe(vm)
+        backgroundScope.launch { vm.adjust.collect {} }
+        vm.startCreate()
+        advanceUntilIdle()
+        val form = AccountForm("Карта", rub.code, AccountKind.CARD, "-1,234.56", true)
+        vm.save(form)
+        advanceUntilIdle()
+        assertTrue(activeRows(vm).isEmpty())
+        assertTrue(vm.editor.value != null)
+        vm.save(form.copy(openingBalanceText = "-10"))
+        advanceUntilIdle()
+        vm.startAdjust(activeRows(vm).single().account.id)
+        advanceUntilIdle()
+        assertFalse(vm.saveAdjust("12.345"))
+        advanceUntilIdle()
+        assertTrue(txnRepository.observeAll().first().isEmpty())
     }
 }

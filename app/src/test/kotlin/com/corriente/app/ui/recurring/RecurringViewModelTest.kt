@@ -175,4 +175,33 @@ class RecurringViewModelTest {
         assertEquals(true, model.uiState.value.rows.isEmpty())
         assertEquals(true, model.uiState.value.editor != null)
     }
+
+    @Test fun invalidPrecisionDoesNotSave() = runTest(dispatcher) {
+        val model = vm(Fakes().apply { seed() })
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+        model.startCreate()
+        model.setAmountText("1.234")
+        model.save()
+        advanceUntilIdle()
+        assertTrue(model.uiState.value.rows.isEmpty())
+        assertTrue(model.uiState.value.editor != null)
+        assertTrue(model.messages.value != null)
+    }
+
+    @Test fun pickerDistinguishesAccountsWithTheSameName() = runTest(dispatcher) {
+        val fakes = Fakes()
+        fakes.accountDao.insert(AccountEntity("r", "Карта", "RUB", AccountKind.CARD, 0, 0))
+        fakes.accountDao.insert(AccountEntity("u", "Карта", "USD", AccountKind.CARD, 0, 0))
+        val model = vm(fakes)
+        backgroundScope.observe(model)
+        advanceUntilIdle()
+        model.startCreate()
+        val options = recurringAccountOptions(model.uiState.value.accounts)
+        val usd = options.single { it.first == "u" }
+        assertEquals("Карта · USD", usd.second)
+        model.setAccount(usd.first)
+        advanceUntilIdle()
+        assertEquals("u", model.uiState.value.editor?.accountId)
+    }
 }

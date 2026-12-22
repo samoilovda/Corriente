@@ -333,6 +333,7 @@
     <string name="budgets_amount">Сумма</string>
     <string name="budgets_delete_confirm_title">Удалить этот бюджет?</string>
     <string name="report_budget_over">Перерасход</string>
+    <string name="amount_invalid">Проверьте сумму и число знаков после запятой</string>
     <string name="budgets_error_invalid_amount">Введите сумму больше нуля</string>
     <string name="recurring_error_invalid_amount">Введите сумму больше нуля</string>
     <string name="recurring_error_invalid_day">День месяца — число от 1 до 31</string>
@@ -558,8 +559,10 @@
     <string name="sync_off">Выключена</string>
     <string name="sync_never">Обмена ещё не было</string>
     <string name="sync_last_run">Последний обмен с папкой: %1$s</string>
+    <string name="sync_restored_from_copy">Базу вернули к копии, поэтому синхронизация выключена: обмен снова принёс бы то, что изменилось после копии. Чтобы оставить данные копии, начните синхронизацию заново в новой пустой папке. Чтобы взять общие данные, подключитесь и выберите «Заменить».</string>
     <string name="sync_error_folder">Нет доступа к общей папке — проверьте, что она на месте, или выберите заново (сначала отключите синхронизацию).</string>
     <string name="sync_error_integrity">Изменения с других устройств не применены: после них данные не прошли бы проверку целостности. Ничего не испорчено; попробуйте позже или напишите разработчику.</string>
+    <string name="sync_error_integrity_details">Что не прошло: %1$s</string>
     <string name="sync_error_other">Ошибка обмена: %1$s</string>
     <string name="sync_newer_schema">Устройства %1$s работают на более новой версии Corriente — обновите приложение здесь, чтобы получить их изменения.</string>
     <string name="sync_deferred">Ждут недостающих данных с других устройств: %1$d</string>

@@ -210,7 +210,7 @@ private val MIGRATION_6_7_DEF = object : Migration(6, 7) {
 private val MIGRATION_7_8_DEF = object : Migration(7, 8) {
     override fun migrate(db: SupportSQLiteDatabase) {
         SYNC_TABLES_SQL.forEach(db::execSQL)
-        com.corriente.data.sync.SyncTriggers.create(db::execSQL)
+        com.corriente.data.sync.SyncTriggers.createStatements(withTime = false).forEach(db::execSQL)
     }
 }
 
@@ -221,6 +221,14 @@ private val MIGRATION_7_8_DEF = object : Migration(7, 8) {
  */
 private val MIGRATION_8_9_DEF = object : Migration(8, 9) {
     override fun migrate(db: SupportSQLiteDatabase) = Unit
+}
+
+/**
+ * v9 → v10: время правки в `sync_outbox` ([com.corriente.data.sync.SyncTriggers.migrate9to10]). Данные не меняются, поэтому
+ * [AppDatabase.DATA_VERSION] прежняя: бэкапы и папка синхронизации совместимы со сборками на схеме 9.
+ */
+private val MIGRATION_9_10_DEF = object : Migration(9, 10) {
+    override fun migrate(db: SupportSQLiteDatabase) = com.corriente.data.sync.SyncTriggers.migrate9to10(db::execSQL)
 }
 
 /** DDL служебных таблиц схемы 8 — ровно то, что генерирует Room (см. `schemas/.../8.json`). */
@@ -247,7 +255,7 @@ private val FTS_TRIGGER_SUFFIXES = listOf("BEFORE_UPDATE", "BEFORE_DELETE", "AFT
 
 private val ALL_MIGRATIONS_DEF: Array<Migration> = arrayOf(
     MIGRATION_1_2_DEF, MIGRATION_2_3_DEF, MIGRATION_3_4_DEF, MIGRATION_4_5_DEF, MIGRATION_5_6_DEF, MIGRATION_6_7_DEF, MIGRATION_7_8_DEF,
-    MIGRATION_8_9_DEF,
+    MIGRATION_8_9_DEF, MIGRATION_9_10_DEF,
 )
 
 /**
@@ -321,5 +329,6 @@ val AppDatabase.Companion.MIGRATION_5_6: Migration get() = MIGRATION_5_6_DEF
 val AppDatabase.Companion.MIGRATION_6_7: Migration get() = MIGRATION_6_7_DEF
 val AppDatabase.Companion.MIGRATION_7_8: Migration get() = MIGRATION_7_8_DEF
 val AppDatabase.Companion.MIGRATION_8_9: Migration get() = MIGRATION_8_9_DEF
+val AppDatabase.Companion.MIGRATION_9_10: Migration get() = MIGRATION_9_10_DEF
 val AppDatabase.Companion.syncTriggersCallback: Callback get() = syncTriggersCallback_DEF
 val AppDatabase.Companion.ALL_MIGRATIONS: Array<Migration> get() = ALL_MIGRATIONS_DEF

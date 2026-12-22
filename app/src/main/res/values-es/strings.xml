@@ -332,6 +332,7 @@
     <string name="budgets_amount">Importe</string>
     <string name="budgets_delete_confirm_title">¿Eliminar este presupuesto?</string>
     <string name="report_budget_over">Presupuesto superado</string>
+    <string name="amount_invalid">Revisa el importe y los decimales</string>
     <string name="budgets_error_invalid_amount">Introduce un importe mayor que cero</string>
     <string name="recurring_error_invalid_amount">Introduce un importe mayor que cero</string>
     <string name="recurring_error_invalid_day">El día del mes debe estar entre 1 y 31</string>
@@ -553,8 +554,10 @@
     <string name="sync_off">Desactivada</string>
     <string name="sync_never">Aún no hay intercambio</string>
     <string name="sync_last_run">Último intercambio con la carpeta: %1$s</string>
+    <string name="sync_restored_from_copy">La base se restauró desde una copia, así que la sincronización está desactivada: al sincronizar volvería todo lo que cambió después de la copia. Para conservar los datos restaurados, inicia de nuevo la sincronización en una carpeta nueva y vacía. Para usar los datos comunes, conéctate y elige «Reemplazar».</string>
     <string name="sync_error_folder">La carpeta compartida no está accesible: comprueba que siga ahí o elígela de nuevo (desactiva antes la sincronización).</string>
     <string name="sync_error_integrity">No se aplicaron los cambios de otros dispositivos: los datos no habrían pasado la comprobación de integridad. No se ha dañado nada; inténtalo más tarde o contacta con el desarrollador.</string>
+    <string name="sync_error_integrity_details">Qué falló: %1$s</string>
     <string name="sync_error_other">Error en el intercambio: %1$s</string>
     <string name="sync_newer_schema">Los dispositivos %1$s usan una versión más reciente de Corriente: actualiza la app aquí para recibir sus cambios.</string>
     <string name="sync_deferred">Esperando datos que faltan de otros dispositivos: %1$d</string>

@@ -11,7 +11,10 @@ import java.io.File
  * Реализации: [FileSyncFolder] (тесты, будущий десктоп), SAF-папка на Android (`:app`).
  */
 interface SyncFolder {
-    /** Имена файлов и папок в [dir] (`""` — корень); папки нет — пустой список. */
+    /**
+     * Имена файлов и папок в [dir] (`""` — корень); папки нет — пустой список. Не удалось прочитать (нет самой общей
+     * папки, отозван доступ) — [SyncFolderUnavailableException]: пустой список выглядел бы как успешный обмен.
+     */
     fun list(dir: String): List<String>
     fun read(path: String): ByteArray?
     fun write(path: String, bytes: ByteArray)
@@ -25,9 +28,16 @@ interface SyncFolder {
 class SyncFolderUnavailableException(cause: Throwable) : java.io.IOException(cause.message, cause)
 
 class FileSyncFolder(private val root: File) : SyncFolder {
-    override fun list(dir: String): List<String> = File(root, dir).list()?.toList().orEmpty()
+    override fun list(dir: String): List<String> {
+        requireRoot()
+        val folder = File(root, dir)
+        if (!folder.isDirectory) return emptyList()
+        return folder.list()?.toList() ?: throw SyncFolderUnavailableException(java.io.IOException("cannot list $folder"))
+    }
+
     override fun read(path: String): ByteArray? = File(root, path).takeIf { it.isFile }?.readBytes()
     override fun write(path: String, bytes: ByteArray) {
+        requireRoot() // отключённый диск: папку на его месте не создаём
         val target = File(root, path)
         target.parentFile?.mkdirs()
         val tmp = File(target.parentFile, ".${target.name}.tmp")
@@ -39,6 +49,10 @@ class FileSyncFolder(private val root: File) : SyncFolder {
     }
     override fun delete(path: String) {
         File(root, path).delete()
+    }
+
+    private fun requireRoot() {
+        if (!root.isDirectory) throw SyncFolderUnavailableException(java.io.FileNotFoundException(root.path))
     }
 }
 

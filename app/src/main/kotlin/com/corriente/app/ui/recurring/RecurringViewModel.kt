@@ -7,6 +7,7 @@ import com.corriente.app.R
 import com.corriente.app.ui.common.InvalidInputException
 import com.corriente.app.ui.common.WritingViewModel
 import com.corriente.app.ui.common.amountTextIsPositive
+import com.corriente.app.ui.common.parseAmount
 import com.corriente.app.ui.common.uiMessage
 import com.corriente.data.db.entity.CategoryKind
 import com.corriente.data.db.entity.RecurrenceRuleType
@@ -18,17 +19,16 @@ import com.corriente.data.repository.AccountRepository
 import com.corriente.data.repository.CategoryRepository
 import com.corriente.data.repository.CurrencyRepository
 import com.corriente.data.repository.RecurrenceRepository
-import com.corriente.money.AmountInput
 import com.corriente.money.Currency
 import com.corriente.money.CurrencyCode
 import com.corriente.money.Money
 import com.corriente.money.MoneyFormatter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -117,13 +117,14 @@ class RecurringViewModel(
     errors: Flow<Map<String, String>> = flowOf(emptyMap()),
 ) : WritingViewModel() {
 
+    internal val editorCurrencies = currencyRepository.observeAll()
     private val editorState = MutableStateFlow<RecurringEditor?>(null)
 
     val uiState: StateFlow<RecurringUiState> = combine(
         recurrenceRepository.observeAll(),
         accountRepository.observeAll(),
         categoryRepository.observeAllForLookup(),
-        currencyRepository.observeAll(),
+        editorCurrencies,
         combine(editorState, errors) { editor, errs -> editor to errs },
     ) { allRecurrences, allAccounts, allCategories, allCurrencies, editorAndErrors ->
         val (editor, ruleErrors) = editorAndErrors
@@ -234,7 +235,7 @@ class RecurringViewModel(
         ) {
             val account = requireNotNull(accountRepository.getById(accountId)) { "Account $accountId not found" }
             val currencyMeta = currencyRepository.getByCode(account.currency) ?: fallbackCurrency(account.currency.code)
-            val minor = AmountInput.fromText(editor.amountText, currencyMeta).toMinorOrNull(currencyMeta)
+            val minor = parseAmount(editor.amountText, currencyMeta)
             if (minor == null || minor.raw <= 0) {
                 throw InvalidInputException(uiMessage(R.string.recurring_error_invalid_amount))
             }
@@ -282,3 +283,6 @@ internal fun categoriesFor(kind: TxnKind, all: List<Category>): List<Category> {
     val categoryKind = if (kind == TxnKind.INCOME) CategoryKind.INCOME else CategoryKind.EXPENSE
     return all.filter { it.kind == categoryKind }
 }
+
+internal fun recurringAccountOptions(accounts: List<Account>): List<Pair<String, String>> =
+    accounts.map { it.id to "${it.name} · ${it.currency.code}" }

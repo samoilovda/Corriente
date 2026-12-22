@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.corriente.app.R
 import com.corriente.app.corrienteContainer
+import com.corriente.app.ui.common.parseAmount
 import com.corriente.app.ui.common.rememberMessageSnackbarState
 
 /** R2.3: экран «Бюджеты» из «Настроек» — список + создание/правка/удаление. */
@@ -181,8 +182,11 @@ fun BudgetsScreen(
     }
 
     state.editor?.let { editor ->
+        val currencies by viewModel.editorCurrencies.collectAsState(emptyList())
+        val currency = currencies.firstOrNull { it.code.code == editor.currencyCode }
         BudgetEditorDialog(
             editor = editor,
+            amountError = currency != null && editor.amountText.isNotBlank() && parseAmount(editor.amountText, currency) == null,
             categories = state.expenseCategories.map { it.id to it.name },
             currencyCodes = state.currencyCodes,
             onCategoryChange = viewModel::setCategory,
@@ -215,6 +219,7 @@ private fun BudgetEditorDialog(
     currencyCodes: List<String>,
     onCategoryChange: (String?) -> Unit,
     onCurrencyChange: (String) -> Unit,
+    amountError: Boolean,
     onAmountChange: (String) -> Unit,
     onSave: () -> Unit,
     onDismiss: () -> Unit,
@@ -242,6 +247,8 @@ private fun BudgetEditorDialog(
                 )
                 OutlinedTextField(
                     value = editor.amountText,
+                    isError = amountError,
+                    supportingText = if (amountError) { { Text(stringResource(R.string.amount_invalid)) } } else null,
                     onValueChange = onAmountChange,
                     label = { Text(stringResource(R.string.budgets_amount)) },
                     singleLine = true,
@@ -250,7 +257,7 @@ private fun BudgetEditorDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onSave, enabled = !editor.saving && editor.canSave) { Text(stringResource(R.string.save)) }
+            TextButton(onClick = onSave, enabled = !editor.saving && editor.canSave && !amountError) { Text(stringResource(R.string.save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )

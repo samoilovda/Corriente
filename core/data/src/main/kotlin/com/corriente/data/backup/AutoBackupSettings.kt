@@ -54,8 +54,14 @@ class AutoBackupSettings(private val dao: AppSettingDao) {
 
     /** Записать итог запуска воркера (F1.3). */
     suspend fun recordRun(atEpochMs: Long, result: String) {
-        dao.set(AppSettingEntity(KEY_LAST_RUN_AT, atEpochMs.toString()))
+        if (result == "ok") {
+            dao.set(AppSettingEntity(KEY_LAST_SUCCESS_AT, atEpochMs.toString()))
+        } else if (dao.get(KEY_LAST_SUCCESS_AT) == null && dao.get(KEY_LAST_RESULT) == "ok") {
+            // До появления отдельного ключа достоверен только последний успешный запуск.
+            dao.get(KEY_LAST_RUN_AT)?.let { dao.set(AppSettingEntity(KEY_LAST_SUCCESS_AT, it)) }
+        }
         dao.set(AppSettingEntity(KEY_LAST_RESULT, result))
+        dao.set(AppSettingEntity(KEY_LAST_RUN_AT, atEpochMs.toString()))
     }
 
     private companion object {
@@ -63,6 +69,7 @@ class AutoBackupSettings(private val dao: AppSettingDao) {
         const val KEY_TREE_URI = "auto_backup.tree_uri"
         const val KEY_RETENTION = "auto_backup.retention"
         const val KEY_LAST_RUN_AT = "auto_backup.last_run_at"
+        const val KEY_LAST_SUCCESS_AT = "auto_backup.last_success_at"
         const val KEY_LAST_RESULT = "auto_backup.last_result"
     }
 }

@@ -48,7 +48,7 @@ class CorrienteApplication : Application() {
         widgetUpdater = WidgetUpdater(this, container)
         widgetUpdater.start()
 
-        appLockCoordinator = AppLockCoordinator(container, appScope)
+        appLockCoordinator = AppLockCoordinator({ container.appLockSettings }, appScope)
         registerActivityLifecycleCallbacks(appLockCoordinator)
 
         // R2.4: воркер материализации повторяющихся операций — раз в сутки, безусловно.

@@ -1,6 +1,7 @@
 package com.corriente.data.repository
 
 import com.corriente.data.db.dao.AccountDao
+import com.corriente.data.db.dao.writeAccount
 import com.corriente.data.db.entity.AccountKind
 import com.corriente.data.model.Account
 import com.corriente.data.model.toDomain
@@ -67,7 +68,7 @@ class AccountRepository(private val dao: AccountDao) {
      * тронуть. F3.3: цвет и иконка передаются явно — раньше метод принимал `color = 0`/`icon = null`
      * вслепую и любая правка счёта их сбрасывала.
      */
-    suspend fun update(id: String, name: String, color: Int, icon: String?, includeInTotal: Boolean) {
+    suspend fun update(id: String, name: String, color: Int, icon: String?, includeInTotal: Boolean) = dao.writeAccount {
         val existing = requireNotNull(dao.getById(id)) { "Account $id not found" }
         dao.update(existing.copy(name = name, color = color, icon = icon, includeInTotal = includeInTotal))
     }
@@ -81,7 +82,7 @@ class AccountRepository(private val dao: AccountDao) {
         id: String,
         newCurrency: CurrencyCode,
         newOpeningBalance: Money,
-    ) {
+    ) = dao.writeAccount {
         require(newOpeningBalance.currency == newCurrency) {
             "Opening balance currency ${newOpeningBalance.currency} does not match $newCurrency"
         }
@@ -98,12 +99,12 @@ class AccountRepository(private val dao: AccountDao) {
     }
 
     /** Архивирование — единственный способ убрать счёт из активных, если у него есть операции. */
-    suspend fun archive(id: String) {
+    suspend fun archive(id: String) = dao.writeAccount {
         val existing = requireNotNull(dao.getById(id)) { "Account $id not found" }
         dao.update(existing.copy(isArchived = true))
     }
 
-    suspend fun unarchive(id: String) {
+    suspend fun unarchive(id: String) = dao.writeAccount {
         val existing = requireNotNull(dao.getById(id)) { "Account $id not found" }
         dao.update(existing.copy(isArchived = false))
     }

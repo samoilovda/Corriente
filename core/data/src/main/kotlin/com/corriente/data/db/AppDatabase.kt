@@ -11,6 +11,7 @@ import com.corriente.data.db.dao.CurrencyDao
 import com.corriente.data.db.dao.ImportAliasDao
 import com.corriente.data.db.dao.ImportBatchDao
 import com.corriente.data.db.dao.RecurrenceDao
+import com.corriente.data.db.dao.RoomAccountDao
 import com.corriente.data.db.dao.TxnDao
 import com.corriente.data.db.entity.AccountEntity
 import com.corriente.data.db.entity.AppSettingEntity
@@ -51,7 +52,8 @@ import com.corriente.data.db.entity.TxnFtsEntity
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun currencyDao(): CurrencyDao
-    abstract fun accountDao(): AccountDao
+    internal abstract fun roomAccountDao(): RoomAccountDao
+    open fun accountDao(): AccountDao = roomAccountDao()
     abstract fun categoryDao(): CategoryDao
     abstract fun txnDao(): TxnDao
     abstract fun importBatchDao(): ImportBatchDao
@@ -64,6 +66,12 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         const val DB_NAME = "corriente.db"
         /** Единственный источник версии: аннотация [Database] и `BackupRepository` берут её отсюда. */
-        const val SCHEMA_VERSION = 9
+        const val SCHEMA_VERSION = 10
+
+        /**
+         * Версия содержимого — того, что уходит в бэкап и в общую папку синхронизации. Отстаёт от [SCHEMA_VERSION], если
+         * миграция трогала только служебные таблицы: поднимать её — значит заставить обновить все устройства сразу.
+         */
+        const val DATA_VERSION = 9
     }
 }

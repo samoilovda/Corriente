@@ -17,46 +17,40 @@ class SafSyncFolder(private val context: Context, private val treeUri: Uri) : Sy
 
     private val resolver get() = context.contentResolver
     private val rootId = folderOp { DocumentsContract.getTreeDocumentId(treeUri) }
-    private val ids = HashMap<String, String>().apply { put("", rootId) }
+    private val tree = DocumentTree(rootId, ::children)
+    private val ids get() = tree.known
 
     private fun docUri(id: String) = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
 
-    private data class Child(val id: String, val name: String)
-
-    private fun children(parentId: String): List<Child> {
+    /** null — провайдер не ответил. */
+    private fun children(parentId: String): List<TreeNode>? {
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
-        val out = mutableListOf<Child>()
-        resolver.query(
-            uri,
-            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
-            null, null, null,
-        )?.use { c -> while (c.moveToNext()) out += Child(c.getString(0), c.getString(1) ?: continue) }
-        return out
+        val columns = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        return resolver.query(uri, columns, null, null, null)?.use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val name = c.getString(1) ?: continue
+                    add(TreeNode(c.getString(0), name, isFolder = c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR))
+                }
+            }
+        }
     }
 
-    private fun split(path: String): Pair<String, String> {
-        val i = path.lastIndexOf('/')
-        return if (i < 0) "" to path else path.substring(0, i) to path.substring(i + 1)
-    }
-
-    private fun find(path: String): String? {
-        ids[path]?.let { return it }
-        val (parent, name) = split(path)
-        val parentId = find(parent) ?: return null
-        return children(parentId).firstOrNull { it.name == name }?.id?.also { ids[path] = it }
-    }
+    private fun find(path: String): String? = tree.find(path)?.id
 
     private fun ensureDir(path: String): String {
         find(path)?.let { return it }
         val (parent, name) = split(path)
         val created = DocumentsContract.createDocument(resolver, docUri(ensureDir(parent)), DocumentsContract.Document.MIME_TYPE_DIR, name)
             ?: error("cannot create folder $path")
-        return DocumentsContract.getDocumentId(created).also { ids[path] = it }
+        return DocumentsContract.getDocumentId(created).also { ids[path] = TreeNode(it, name, isFolder = true) }
     }
 
-    /** Нет папки или это файл — пустой список (провайдер на файле бросает исключение). */
-    override fun list(dir: String): List<String> =
-        runCatching { find(dir)?.let { children(it).map(Child::name) } }.getOrNull().orEmpty()
+    override fun list(dir: String): List<String> = tree.list(dir)
 
     override fun read(path: String): ByteArray? = folderOp {
         val id = find(path) ?: return@folderOp null
@@ -73,7 +67,7 @@ class SafSyncFolder(private val context: Context, private val treeUri: Uri) : Sy
         val (parent, name) = split(path)
         val dirId = ensureDir(parent)
         val tmpName = ".$name.tmp"
-        children(dirId).filter { it.name == tmpName }.forEach { runCatching { DocumentsContract.deleteDocument(resolver, docUri(it.id)) } }
+        children(dirId).orEmpty().filter { it.name == tmpName }.forEach { runCatching { DocumentsContract.deleteDocument(resolver, docUri(it.id)) } }
         // octet-stream: провайдер не дописывает расширение по MIME.
         val tmp = DocumentsContract.createDocument(resolver, docUri(dirId), "application/octet-stream", tmpName)
             ?: error("cannot create $path")
@@ -86,13 +80,13 @@ class SafSyncFolder(private val context: Context, private val treeUri: Uri) : Sy
         }
         val renamed = runCatching { DocumentsContract.renameDocument(resolver, tmp, name) }.getOrNull()
         if (renamed != null) {
-            ids[path] = DocumentsContract.getDocumentId(renamed)
+            ids[path] = TreeNode(DocumentsContract.getDocumentId(renamed), name, isFolder = false)
         } else {
             DocumentsContract.deleteDocument(resolver, tmp)
             val target = DocumentsContract.createDocument(resolver, docUri(dirId), "application/octet-stream", name)
                 ?: error("cannot create $path")
             resolver.openOutputStream(target, "wt")?.use { it.write(bytes) } ?: error("cannot write $path")
-            ids[path] = DocumentsContract.getDocumentId(target)
+            ids[path] = TreeNode(DocumentsContract.getDocumentId(target), name, isFolder = false)
         }
     }
 
@@ -102,6 +96,35 @@ class SafSyncFolder(private val context: Context, private val treeUri: Uri) : Sy
         ids.remove(path)
         Unit
     }
+}
+
+internal data class TreeNode(val id: String, val name: String, val isFolder: Boolean)
+
+/**
+ * Поиск по дереву документов. Нет такой папки или это файл — пустой список; провайдер отказал или не ответил — «папка
+ * недоступна»: иначе обмен без доступа к папке выглядел бы успешным.
+ */
+internal class DocumentTree(rootId: String, private val children: (parentId: String) -> List<TreeNode>?) {
+    val known = HashMap<String, TreeNode>().apply { put("", TreeNode(rootId, "", isFolder = true)) }
+
+    fun find(path: String): TreeNode? {
+        known[path]?.let { return it }
+        val (parent, name) = split(path)
+        val folder = find(parent)?.takeIf { it.isFolder } ?: return null
+        return childrenOf(folder).firstOrNull { it.name == name }?.also { known[path] = it }
+    }
+
+    fun list(dir: String): List<String> = folderOp {
+        find(dir)?.takeIf { it.isFolder }?.let { childrenOf(it).map(TreeNode::name) }.orEmpty()
+    }
+
+    private fun childrenOf(folder: TreeNode): List<TreeNode> =
+        children(folder.id) ?: throw java.io.FileNotFoundException("no answer from the documents provider")
+}
+
+private fun split(path: String): Pair<String, String> {
+    val i = path.lastIndexOf('/')
+    return if (i < 0) "" to path else path.substring(0, i) to path.substring(i + 1)
 }
 
 /** W10: любая ошибка провайдера документов при работе с папкой — «папка недоступна» ([SyncFolderUnavailableException]). */

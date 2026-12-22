@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.net.toUri
 import com.corriente.data.db.AppDatabase
+import com.corriente.data.db.writeTransaction
 import com.corriente.data.db.PreMigrationBackup
 import com.corriente.data.db.entity.AppSettingEntity
 import com.corriente.data.sync.DeviceInfo
@@ -31,13 +32,14 @@ data class SyncStatus(
     val deferred: Int = 0,
     /** Имена устройств, чьи данные новее схемы этого приложения. */
     val newerSchemaDevices: List<String> = emptyList(),
-) {
-}
+    /** Базу вернули к копии, поэтому синхронизация выключена. */
+    val restoredFromCopy: Boolean = false,
+)
 
 sealed interface SyncError {
     data object FolderUnavailable : SyncError
     /** Применение откатано: данные не прошли проверку целостности. */
-    data object Integrity : SyncError
+    data class Integrity(val details: String = "") : SyncError
     data class Other(val message: String) : SyncError
 }
 
@@ -46,10 +48,24 @@ sealed interface SyncError {
  * (`IllegalArgumentException`) — это ошибка синхронизации, а не папки, и раньше вводила в заблуждение.
  */
 fun classifySyncError(e: Throwable): SyncError = when (e) {
-    is SyncIntegrityException -> SyncError.Integrity
+    is SyncIntegrityException -> SyncError.Integrity(e.problems.take(3).joinToString("\n"))
     is com.corriente.data.sync.SyncFolderUnavailableException, is SecurityException, is java.io.FileNotFoundException ->
         SyncError.FolderUnavailable
     else -> SyncError.Other(e.message ?: e.javaClass.simpleName)
+}
+
+internal fun encodeError(e: SyncError?): String = when (e) {
+    null -> ""
+    SyncError.FolderUnavailable -> "folder"
+    is SyncError.Integrity -> "integrity:${e.details}"
+    is SyncError.Other -> "other:${e.message}"
+}
+
+internal fun decodeError(raw: String?): SyncError? = when {
+    raw.isNullOrEmpty() -> null
+    raw == "folder" -> SyncError.FolderUnavailable
+    raw.startsWith("integrity") -> SyncError.Integrity(raw.removePrefix("integrity").removePrefix(":"))
+    else -> SyncError.Other(raw.removePrefix("other:"))
 }
 
 /** Как подключить устройство, на котором уже есть свои данные (§6). */
@@ -68,9 +84,9 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
         db.syncDao().observeState(),
         combine(settings.observe(KEY_TREE), settings.observe(SyncEngine.KEY_DEVICE_NAME), settings.observe(SyncEngine.KEY_PRIMARY)) { t, n, p -> Triple(t, n, p) },
         combine(settings.observe(KEY_LAST_RUN), settings.observe(KEY_LAST_ERROR), settings.observe(KEY_LAST_APPLIED)) { r, e, a -> Triple(r, e, a) },
-        settings.observe(KEY_NEWER),
+        combine(settings.observe(KEY_NEWER), settings.observe(SyncEngine.KEY_RESTORED)) { n, r -> n to r },
         db.syncDao().observeDeferredCount(),
-    ) { state, (tree, name, primary), (run, error, applied), newer, deferred ->
+    ) { state, (tree, name, primary), (run, error, applied), (newer, restored), deferred ->
         SyncStatus(
             enabled = state?.enabled == true,
             primary = primary == "true",
@@ -81,6 +97,7 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
             lastApplied = applied?.toIntOrNull() ?: 0,
             deferred = deferred,
             newerSchemaDevices = newer?.split('\n')?.filter { it.isNotBlank() }.orEmpty(),
+            restoredFromCopy = restored != null,
         )
     }
 
@@ -105,10 +122,9 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
     /** «Начать синхронизацию с этого устройства» или вернуть карточку основного устройства из папки. */
     internal suspend fun startHere(deviceName: String): DeviceInfo? = mutex.withLock {
         val engine = requireNotNull(engine()) { "folder not chosen" }
-        val otherPrimary = withContext(Dispatchers.IO) { engine.otherPrimary() }
-        if (otherPrimary != null) return@withLock otherPrimary
-        engine.enable(deviceName, primary = true, baseline = true)
-        runLocked(engine)
+        val otherPrimary = withContext(Dispatchers.IO) { runCatching { engine.otherPrimary() } }
+        otherPrimary.getOrNull()?.let { return@withLock it }
+        runLocked(engine) { otherPrimary.getOrThrow(); engine.enable(deviceName, primary = true, baseline = true) }
         null
     }
 
@@ -126,10 +142,10 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
                 runCatching { db.openHelper.writableDatabase.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() } }
                 PreMigrationBackup.copyDatabaseFile(context, AppDatabase.DB_NAME, REASON_BEFORE_JOIN)
             }
-            engine.wipeLocalData()
+            runLocked(engine, replaceWith = deviceName)
+        } else {
+            runLocked(engine) { engine.enable(deviceName, primary = false, baseline = mode == JoinMode.MERGE) }
         }
-        engine.enable(deviceName, primary = false, baseline = mode == JoinMode.MERGE)
-        runLocked(engine)
     }
 
     suspend fun disable() = mutex.withLock { engine()?.disable() ?: db.syncDao().setState(com.corriente.data.sync.SyncStateEntity(enabled = false)) }
@@ -159,8 +175,20 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
 
     suspend fun ownDeviceId(): String? = engine()?.deviceId()
 
-    private suspend fun runLocked(engine: SyncEngine): SyncError? = withContext(Dispatchers.IO) {
-        val outcome = runCatching { engine.sync() }
+    /** [enable] читает папку, поэтому и его ошибка («папка недоступна») попадает в статус. */
+    private suspend fun runLocked(
+        engine: SyncEngine,
+        replaceWith: String? = null,
+        enable: suspend () -> Unit = {},
+    ): SyncError? = withContext(Dispatchers.IO) {
+        val outcome = runCatching {
+            enable()
+            if (replaceWith == null) engine.sync() else db.writeTransaction {
+                engine.wipeLocalData()
+                engine.enable(replaceWith, primary = false, baseline = false)
+                engine.sync()
+            }
+        }
         val error = outcome.exceptionOrNull()?.let(::classifySyncError)
         val result = outcome.getOrNull()
         val newer = result?.newerSchemaDevices.orEmpty().let { ids ->
@@ -171,20 +199,6 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
         settings.set(AppSettingEntity(KEY_LAST_APPLIED, (result?.applied ?: 0).toString()))
         settings.set(AppSettingEntity(KEY_NEWER, newer.joinToString("\n")))
         error
-    }
-
-    private fun encodeError(e: SyncError?): String = when (e) {
-        null -> ""
-        SyncError.FolderUnavailable -> "folder"
-        SyncError.Integrity -> "integrity"
-        is SyncError.Other -> "other:${e.message}"
-    }
-
-    private fun decodeError(raw: String?): SyncError? = when {
-        raw.isNullOrEmpty() -> null
-        raw == "folder" -> SyncError.FolderUnavailable
-        raw == "integrity" -> SyncError.Integrity
-        else -> SyncError.Other(raw.removePrefix("other:"))
     }
 
     companion object {

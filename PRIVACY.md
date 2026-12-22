@@ -36,7 +36,7 @@ and `docs/INVARIANTS.md`, invariant I-24), not an oversight.
 All of your financial data — accounts, categories, transactions, budgets,
 recurring rules, imported history — lives in a local SQLite database inside
 the app's private storage on your device. Nothing is copied off the device
-automatically.
+unless you turn on one of the features below.
 
 * **Backups** are files you explicitly create, in a location you choose:
   a JSON export saved via the system's document picker (SAF), or a folder
@@ -52,6 +52,13 @@ automatically.
   happens to keep synced to the cloud, e.g. a sync client for a cloud
   storage provider). Corriente does not know or care whether something else
   is watching that folder; it only ever does local file I/O.
+
+* **Sync between your devices** (optional, off by default) exchanges plain
+  files through a folder you choose, for example one shared by Syncthing.
+  Those files contain **all of your financial data, unencrypted**: anyone who
+  can read the folder, on any device or cloud service it is copied to, can read
+  them. The app lock does not cover the folder — it only guards the app's own
+  screens. The same is true of backup files.
 
 ## What Corriente does not do
 

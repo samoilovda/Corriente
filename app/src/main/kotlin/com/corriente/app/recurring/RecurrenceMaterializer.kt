@@ -42,6 +42,11 @@ object RecurrenceMaterializer {
         onResult: suspend (ruleId: String, error: String?) -> Unit = { _, _ -> },
         /** A3.8: `true` — счёт правила в архиве, правило пропускается с пометкой (в скрытый счёт не пишем). */
         isAccountArchived: suspend (accountId: String) -> Boolean = { false },
+        /**
+         * `true` — операцию этой даты уже создавали и удалили (здесь или на другом устройстве). Дата правила может прийти
+         * с чужой правкой и оказаться прежней — удалённое пользователем не создаём заново.
+         */
+        wasDeleted: suspend (txnId: String) -> Boolean = { false },
     ): Int {
         var failed = 0
         recurrences.getAll().forEach { rule ->
@@ -66,6 +71,7 @@ object RecurrenceMaterializer {
                             lastTxnId = id
                             return@forEach
                         }
+                        if (wasDeleted(id)) return@forEach
                         val txn = when (rule.kind) {
                             TxnKind.EXPENSE -> txns.addExpense(rule.accountId, rule.amount, rule.categoryId, date, note, id = id)
                             TxnKind.INCOME -> txns.addIncome(rule.accountId, rule.amount, rule.categoryId, date, note, id = id)

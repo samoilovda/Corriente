@@ -98,6 +98,10 @@ fun SyncScreen(onBack: () -> Unit, viewModel: SyncViewModel = viewModel(factory 
             }
 
             if (!status.enabled) {
+                if (status.restoredFromCopy) {
+                    Text(stringResource(R.string.sync_restored_from_copy), modifier = Modifier.padding(horizontal = 16.dp))
+                }
+                status.lastError?.let { Text(syncErrorText(it), color = MaterialTheme.colorScheme.error) }
                 NotEnabledBody(
                     name = name,
                     defaultName = viewModel.defaultDeviceName,
@@ -286,6 +290,7 @@ fun syncStatusLine(status: SyncStatus): String = when {
 @Composable
 fun syncErrorText(error: SyncError): String = when (error) {
     SyncError.FolderUnavailable -> stringResource(R.string.sync_error_folder)
-    SyncError.Integrity -> stringResource(R.string.sync_error_integrity)
+    is SyncError.Integrity -> stringResource(R.string.sync_error_integrity) +
+        if (error.details.isEmpty()) "" else "\n" + stringResource(R.string.sync_error_integrity_details, error.details)
     is SyncError.Other -> stringResource(R.string.sync_error_other, error.message)
 }

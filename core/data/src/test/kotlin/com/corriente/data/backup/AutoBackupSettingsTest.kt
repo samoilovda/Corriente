@@ -67,4 +67,17 @@ class AutoBackupSettingsTest {
         settings.setRetention(30)
         assertEquals(30, settings.current().retention)
     }
+
+    @Test
+    fun failedRunDoesNotPostponeReminder() = runBlocking {
+        val dao = FakeAppSettingDao()
+        val settings = AutoBackupSettings(dao)
+        settings.recordRun(1L, "ok")
+        val now = BACKUP_WARNING_THRESHOLD_MS + 2
+        settings.recordRun(now, "нет места")
+        val success = dao.get("auto_backup.last_success_at")?.toLong()
+        assertEquals(1L, success)
+        assertEquals(now, settings.current().lastRunAt)
+        org.junit.Assert.assertTrue(shouldWarnAboutBackup(success, true, 51, now))
+    }
 }

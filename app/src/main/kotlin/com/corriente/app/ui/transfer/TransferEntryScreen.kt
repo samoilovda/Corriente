@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -62,11 +63,24 @@ fun TransferEntryScreen(
     ),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val fromError = state.fromAmountText.isNotBlank() && state.fromMinor == null
+    val toError = state.toAmountText.isNotBlank() && state.toMinor == null
     val finished by viewModel.finished.collectAsState()
     val message by viewModel.messages.collectAsState()
     val pendingUndo by viewModel.pendingUndo.collectAsState()
-    val snackbarState = rememberMessageSnackbarState(message, viewModel::consumeMessage)
+    val editConflict = message?.resId == R.string.txn_entry_conflict_title
+    val snackbarState = rememberMessageSnackbarState(message.takeUnless { editConflict }, viewModel::consumeMessage)
     var datePickerOpen by remember { mutableStateOf(false) }
+
+    if (editConflict) {
+        AlertDialog(
+            onDismissRequest = viewModel::consumeMessage,
+            title = { Text(stringResource(R.string.txn_entry_conflict_title)) },
+            text = { Text(stringResource(R.string.txn_entry_conflict_body)) },
+            confirmButton = { TextButton(onClick = viewModel::reloadEditing) { Text(stringResource(R.string.txn_entry_reload)) } },
+            dismissButton = { TextButton(onClick = viewModel::consumeMessage) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
 
     LaunchedEffect(finished) { if (finished) onDone() }
 
@@ -121,6 +135,8 @@ fun TransferEntryScreen(
             OutlinedTextField(
                 value = state.fromAmountText,
                 onValueChange = viewModel::setFromAmount,
+                isError = fromError,
+                supportingText = if (fromError) { { Text(stringResource(R.string.amount_invalid)) } } else null,
                 label = { Text("${stringResource(R.string.transfer_amount)}, ${state.fromAccount?.currency?.code?.code.orEmpty()}") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -137,6 +153,8 @@ fun TransferEntryScreen(
                 OutlinedTextField(
                     value = state.toAmountText,
                     onValueChange = viewModel::setToAmount,
+                    isError = toError,
+                    supportingText = if (toError) { { Text(stringResource(R.string.amount_invalid)) } } else null,
                     label = { Text("${stringResource(R.string.transfer_received)}, ${state.toAccount?.currency?.code?.code.orEmpty()}") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),

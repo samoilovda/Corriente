@@ -1,12 +1,12 @@
 package com.corriente.desktop
 
 import com.corriente.data.db.AppDatabase
+import com.corriente.data.db.writeTransaction
 import com.corriente.data.db.entity.AppSettingEntity
 import com.corriente.data.sync.DeviceInfo
 import com.corriente.data.sync.FileSyncFolder
 import com.corriente.data.sync.SyncEngine
 import com.corriente.data.sync.SyncIntegrityException
-import com.corriente.data.sync.SyncStateEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
@@ -93,7 +93,11 @@ class DesktopSync(
 
     private suspend fun engine(): SyncEngine? = settings.get(KEY_FOLDER)?.let { SyncEngine(db, FileSyncFolder(File(it))) }
 
-    suspend fun setFolder(path: String) = settings.set(AppSettingEntity(KEY_FOLDER, path))
+    /** Папку создаём только здесь, по выбору пользователя: позже её отсутствие — «нет доступа», а не чистый лист. */
+    suspend fun setFolder(path: String) {
+        File(path).mkdirs()
+        settings.set(AppSettingEntity(KEY_FOLDER, path))
+    }
 
     suspend fun devices(): List<DeviceInfo> = runCatching { engine()?.devices() }.getOrNull().orEmpty()
 
@@ -103,10 +107,9 @@ class DesktopSync(
 
     internal suspend fun startHere(name: String): DeviceInfo? = mutex.withLock {
         val engine = requireNotNull(engine())
-        val otherPrimary = engine.otherPrimary()
-        if (otherPrimary != null) return@withLock otherPrimary
-        engine.enable(name, primary = true, baseline = true)
-        runLocked(engine)
+        val otherPrimary = runCatching { engine.otherPrimary() }
+        otherPrimary.getOrNull()?.let { return@withLock it }
+        runLocked(engine) { otherPrimary.getOrThrow(); engine.enable(name, primary = true, baseline = true) }
         null
     }
 
@@ -115,13 +118,13 @@ class DesktopSync(
         val engine = requireNotNull(engine())
         if (replace == true) {
             beforeReplace()
-            engine.wipeLocalData()
+            runLocked(engine, replaceWith = name)
+        } else {
+            runLocked(engine) { engine.enable(name, primary = false, baseline = replace == false) }
         }
-        engine.enable(name, primary = false, baseline = replace == false)
-        runLocked(engine)
     }
 
-    suspend fun disable() = mutex.withLock { db.syncDao().setState(SyncStateEntity(enabled = false)) }
+    suspend fun disable() = mutex.withLock { engine()?.disable() ?: Unit }
 
     suspend fun runOnce(): String? = mutex.withLock {
         val engine = engine() ?: return@withLock null
@@ -136,11 +139,20 @@ class DesktopSync(
         runCatching { engine.cleanup() }.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
     }
 
-    private suspend fun runLocked(engine: SyncEngine): String? {
-        val outcome = runCatching { engine.sync() }
+    /** [enable] читает папку, поэтому и его ошибка («нет доступа») попадает в статус. */
+    private suspend fun runLocked(engine: SyncEngine, replaceWith: String? = null, enable: suspend () -> Unit = {}): String? {
+        val outcome = runCatching {
+            enable()
+            if (replaceWith == null) engine.sync() else db.writeTransaction {
+                engine.wipeLocalData()
+                engine.enable(replaceWith, primary = false, baseline = false)
+                engine.sync()
+            }
+        }
         val error = outcome.exceptionOrNull()?.let { e ->
             when (e) {
-                is SyncIntegrityException -> "Изменения с других устройств не применены: данные не прошли бы проверку целостности."
+                is SyncIntegrityException -> "Изменения с других устройств не применены: данные не прошли бы проверку целостности." +
+                    if (e.problems.isEmpty()) "" else "\nЧто не прошло: " + e.problems.take(3).joinToString("\n")
                 is java.io.IOException, is SecurityException -> "Нет доступа к общей папке: ${e.message}"
                 else -> e.message ?: e.javaClass.simpleName
             }
