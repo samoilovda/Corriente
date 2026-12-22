@@ -24,6 +24,15 @@ class SyncErrorClassificationTest {
 
     @Test
     fun `integrity failure keeps its own error`() {
-        assertEquals(SyncError.Integrity, classifySyncError(SyncIntegrityException(emptyList())))
+        assertEquals(SyncError.Integrity(), classifySyncError(SyncIntegrityException(emptyList())))
+    }
+
+    @Test
+    fun `integrity failure tells what exactly failed and survives storage`() {
+        val problem = com.corriente.data.backup.BackupProblem.DuplicateKey(com.corriente.data.backup.BackupEntity.CATEGORY, "Кофе")
+        val error = classifySyncError(SyncIntegrityException(listOf(problem)))
+        assertTrue((error as SyncError.Integrity).details.contains("Кофе"))
+        for (e in listOf(null, error, SyncError.Integrity(), SyncError.FolderUnavailable, SyncError.Other("x"))) assertEquals(e, decodeError(encodeError(e)))
+        assertEquals(SyncError.Integrity(), decodeError("integrity")) // записано прежней версией
     }
 }

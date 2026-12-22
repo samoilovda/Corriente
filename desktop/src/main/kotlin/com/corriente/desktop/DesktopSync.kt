@@ -151,7 +151,8 @@ class DesktopSync(
         }
         val error = outcome.exceptionOrNull()?.let { e ->
             when (e) {
-                is SyncIntegrityException -> "Изменения с других устройств не применены: данные не прошли бы проверку целостности."
+                is SyncIntegrityException -> "Изменения с других устройств не применены: данные не прошли бы проверку целостности." +
+                    if (e.problems.isEmpty()) "" else "\nЧто не прошло: " + e.problems.take(3).joinToString("\n")
                 is java.io.IOException, is SecurityException -> "Нет доступа к общей папке: ${e.message}"
                 else -> e.message ?: e.javaClass.simpleName
             }

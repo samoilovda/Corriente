@@ -39,7 +39,7 @@ data class SyncStatus(
 sealed interface SyncError {
     data object FolderUnavailable : SyncError
     /** Применение откатано: данные не прошли проверку целостности. */
-    data object Integrity : SyncError
+    data class Integrity(val details: String = "") : SyncError
     data class Other(val message: String) : SyncError
 }
 
@@ -48,10 +48,24 @@ sealed interface SyncError {
  * (`IllegalArgumentException`) — это ошибка синхронизации, а не папки, и раньше вводила в заблуждение.
  */
 fun classifySyncError(e: Throwable): SyncError = when (e) {
-    is SyncIntegrityException -> SyncError.Integrity
+    is SyncIntegrityException -> SyncError.Integrity(e.problems.take(3).joinToString("\n"))
     is com.corriente.data.sync.SyncFolderUnavailableException, is SecurityException, is java.io.FileNotFoundException ->
         SyncError.FolderUnavailable
     else -> SyncError.Other(e.message ?: e.javaClass.simpleName)
+}
+
+internal fun encodeError(e: SyncError?): String = when (e) {
+    null -> ""
+    SyncError.FolderUnavailable -> "folder"
+    is SyncError.Integrity -> "integrity:${e.details}"
+    is SyncError.Other -> "other:${e.message}"
+}
+
+internal fun decodeError(raw: String?): SyncError? = when {
+    raw.isNullOrEmpty() -> null
+    raw == "folder" -> SyncError.FolderUnavailable
+    raw.startsWith("integrity") -> SyncError.Integrity(raw.removePrefix("integrity").removePrefix(":"))
+    else -> SyncError.Other(raw.removePrefix("other:"))
 }
 
 /** Как подключить устройство, на котором уже есть свои данные (§6). */
@@ -185,20 +199,6 @@ class SyncController(private val context: Context, private val db: AppDatabase) 
         settings.set(AppSettingEntity(KEY_LAST_APPLIED, (result?.applied ?: 0).toString()))
         settings.set(AppSettingEntity(KEY_NEWER, newer.joinToString("\n")))
         error
-    }
-
-    private fun encodeError(e: SyncError?): String = when (e) {
-        null -> ""
-        SyncError.FolderUnavailable -> "folder"
-        SyncError.Integrity -> "integrity"
-        is SyncError.Other -> "other:${e.message}"
-    }
-
-    private fun decodeError(raw: String?): SyncError? = when {
-        raw.isNullOrEmpty() -> null
-        raw == "folder" -> SyncError.FolderUnavailable
-        raw == "integrity" -> SyncError.Integrity
-        else -> SyncError.Other(raw.removePrefix("other:"))
     }
 
     companion object {

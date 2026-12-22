@@ -290,6 +290,7 @@ fun syncStatusLine(status: SyncStatus): String = when {
 @Composable
 fun syncErrorText(error: SyncError): String = when (error) {
     SyncError.FolderUnavailable -> stringResource(R.string.sync_error_folder)
-    SyncError.Integrity -> stringResource(R.string.sync_error_integrity)
+    is SyncError.Integrity -> stringResource(R.string.sync_error_integrity) +
+        if (error.details.isEmpty()) "" else "\n" + stringResource(R.string.sync_error_integrity_details, error.details)
     is SyncError.Other -> stringResource(R.string.sync_error_other, error.message)
 }
